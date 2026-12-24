@@ -124,6 +124,13 @@
     },
     "production": {
       "name": "blogwriter",
+      "workers_dev": false,
+      "routes": [
+        {
+          "pattern": "blog.qleap.jp",
+          "custom_domain": true
+        }
+      ],
       "observability": {
         "enabled": true
       },
