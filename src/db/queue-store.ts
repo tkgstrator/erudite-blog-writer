@@ -27,8 +27,19 @@ import {
 } from '@/types'
 
 export const DEFAULT_MAX_ATTEMPTS = 5
+/** Upper bound of the operator note stored in `jobs.digest_note` (commit digests and manual replays). */
+export const MAX_DIGEST_NOTE_CHARS = 1_000
 
-type NormalizedJob = NewJobInput & { readonly maxAttempts: number }
+type NormalizedJob = NewJobInput & { readonly maxAttempts: number; readonly digestNote: string | null }
+
+const normalizeDigestNote = (note: string | null | undefined): string | null => {
+  if (note === undefined || note === null) return null
+  const trimmed = note.trim()
+  if (trimmed.length > MAX_DIGEST_NOTE_CHARS) {
+    throw new InvariantViolationError(`digestNote must be at most ${MAX_DIGEST_NOTE_CHARS} characters`)
+  }
+  return trimmed === '' ? null : trimmed
+}
 
 const normalizeJob = (job: NewJobInput): NormalizedJob => {
   const maxAttempts = job.maxAttempts === undefined ? DEFAULT_MAX_ATTEMPTS : job.maxAttempts
@@ -38,7 +49,8 @@ const normalizeJob = (job: NewJobInput): NormalizedJob => {
   if (!/^[0-9a-f]{40}$/i.test(job.mergeCommitSha)) {
     throw new InvariantViolationError(`Invalid merge commit SHA: ${job.mergeCommitSha}`)
   }
-  return { ...job, mergeCommitSha: job.mergeCommitSha.toLowerCase(), maxAttempts }
+  const digestNote = normalizeDigestNote(job.digestNote)
+  return { ...job, mergeCommitSha: job.mergeCommitSha.toLowerCase(), maxAttempts, digestNote }
 }
 
 const deliveryFacts = (input: EnqueueWebhookInput, job: NormalizedJob | null): Record<string, unknown> => {
@@ -70,6 +82,7 @@ const insertJob = (driver: SqliteDriver, deliveryId: string, nowMs: number, job:
       baseBranch: job.baseBranch,
       mergedAt: job.mergedAtMs,
       maxAttempts: job.maxAttempts,
+      digestNote: job.digestNote,
       now: nowMs
     })
   )

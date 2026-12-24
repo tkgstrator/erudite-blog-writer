@@ -237,7 +237,9 @@ const polishContent = (deps: ApiDeps) => async (c: Context) => {
   if (!request.success) {
     return c.json({ ok: false, error: 'invalid_request', issues: describeIssues(request.error.issues) }, 400)
   }
-  const { title, body: markdown, instruction } = request.data
+  const { title, body: markdown } = request.data
+  const trimmed = request.data.instruction === undefined ? '' : request.data.instruction.trim()
+  const instruction = trimmed === '' ? undefined : trimmed
   if (instruction !== undefined && redactSecrets(instruction) !== instruction) {
     return c.json({ ok: false, error: 'secret_detected', message: SECRET_MESSAGE }, 422)
   }

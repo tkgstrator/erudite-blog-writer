@@ -1,5 +1,6 @@
 /** Argument parsing and usage text for the operational CLI (pure; no I/O). */
 
+import { MAX_DIGEST_NOTE_CHARS } from '@/db/queue-store'
 import { GITHUB_OWNER_PATTERN } from '@/github/client-types'
 import { REPO_COMMIT_STATUSES, type RepoCommitStatus } from '@/types'
 
@@ -20,7 +21,7 @@ export interface Options {
   readonly allUnwritten: boolean
   /** `commits generate`: explicit SHAs / unique prefixes. */
   readonly shas?: readonly string[]
-  /** `commits generate`: operator focus note. */
+  /** `replay` / `commits generate`: operator note on the article's content and direction. */
   readonly note?: string
 }
 
@@ -51,7 +52,8 @@ Usage:
 
 Commands:
   status                              Queue statistics, open drafts and recent failed jobs
-  replay <owner/repo> <prNumber>      Enqueue one merged PR (recovers a missed webhook)
+  replay <owner/repo> <prNumber> [--note "..."]
+                                      Enqueue one merged PR (recovers a missed webhook)
   backfill <owner/repo> [--limit n]   Enqueue recently merged PRs (default ${DEFAULT_BACKFILL_LIMIT}, max ${MAX_BACKFILL_LIMIT})
   retry <jobId>                       Requeue a failed job as pending
   commits scan <owner/repo> [--days 30] [--branch <name>]
@@ -66,6 +68,7 @@ Options:
   --json         Machine-readable JSON output
   --force        replay/backfill: bypass repository policy (still requires a merged PR; never the blog repo)
   --limit <n>    backfill: maximum number of merged PRs to enqueue
+  --note <text>  replay/commits generate: request on the article's content and direction (max ${MAX_DIGEST_NOTE_CHARS} chars)
   -h, --help     Show this help
 `
 
@@ -165,11 +168,15 @@ export function parseArgs(argv: readonly string[]): Parsed {
     ...(state.shas === undefined ? {} : { shas: state.shas }),
     ...(state.note === undefined ? {} : { note: state.note })
   }
-  const shape = name === 'commits' ? validateCommits(args, options) : validateShape(name, args)
+  const shape = name === 'commits' ? validateCommits(args, options) : validateShape(name, args, options)
   return shape === null ? { kind: 'command', name, args, options } : { kind: 'error', message: shape }
 }
 
-const validateShape = (name: Exclude<CommandName, 'commits'>, args: readonly string[]): string | null => {
+const validateShape = (
+  name: Exclude<CommandName, 'commits'>,
+  args: readonly string[],
+  options: Options
+): string | null => {
   const [first, second] = args
   const arity = { status: 0, replay: 2, retry: 1, backfill: 1 }[name]
   if (args.length !== arity) return `'${name}' takes ${arity} argument(s), got ${args.length}`
@@ -178,6 +185,7 @@ const validateShape = (name: Exclude<CommandName, 'commits'>, args: readonly str
   }
   if (name === 'replay' && !/^[1-9][0-9]*$/.test(String(second))) return `Invalid PR number: '${second}'`
   if (name === 'retry' && !/^[1-9][0-9]*$/.test(String(first))) return `Invalid job id: '${first}'`
+  if (name !== 'replay' && options.note !== undefined) return `--note only applies to 'replay' and 'commits generate'`
   return null
 }
 

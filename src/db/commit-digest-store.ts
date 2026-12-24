@@ -3,12 +3,13 @@ import { chunked, getRepoCommitsByShas, normalizeCommitShas, selectChunked } fro
 import type { SqliteDriver } from '@/db/driver'
 import { affectedOneRow, inList, toBindings } from '@/db/fence'
 import { INSERT_DELIVERY, INSERT_DIGEST_JOB, REACTIVATE_DIGEST_JOB } from '@/db/job-sql'
-import { DEFAULT_MAX_ATTEMPTS } from '@/db/queue-store'
+import { DEFAULT_MAX_ATTEMPTS, MAX_DIGEST_NOTE_CHARS } from '@/db/queue-store'
 import { type JobRow, mapJobRow } from '@/db/rows'
 import { type CommitClaimConflictReason, InvariantViolationError, type RepoCommitRecord } from '@/types'
 
+export { MAX_DIGEST_NOTE_CHARS } from '@/db/queue-store'
+
 export const MAX_DIGEST_COMMITS = 100
-export const MAX_DIGEST_NOTE_CHARS = 1_000
 
 export interface EnqueueCommitDigestInput {
   readonly sourceRepoId: number

@@ -5,8 +5,8 @@ import { join } from 'node:path'
 import { accept, claim, LEASE, newJob, openDisk, openMemory, pragma, registerCleanup, sha } from '@tests/store-harness'
 import { must } from '@tests/support'
 import { openDatabase } from '@/db/schema'
-import { BlogwriterStore } from '@/db/store'
-import type { NewJobInput } from '@/types'
+import { BlogwriterStore, MAX_DIGEST_NOTE_CHARS } from '@/db/store'
+import { InvariantViolationError, type NewJobInput } from '@/types'
 
 describe('durability pragmas', () => {
   test('on-disk database uses WAL + synchronous FULL on every connection', () => {
@@ -72,6 +72,21 @@ describe.each([
       })
       expect(a.enqueueManualReplay({ job: newJob(6), requestedAtMs: 9 }).kind).toBe('accepted')
       expect(b.getJob(1)?.mergeCommitSha).toBe(sha(5))
+    })
+
+    test('manual replay persists a trimmed note, stores blank as null and rejects an oversized one', () => {
+      const { a, b } = open()
+      const replay = (n: number, digestNote?: string | null) =>
+        a.enqueueManualReplay({ job: newJob(n, { digestNote }), requestedAtMs: 9 })
+      replay(1, '  背景を丁寧に \n')
+      replay(2, ' \n ')
+      replay(3, null)
+      replay(4)
+      replay(5, ` ${'n'.repeat(MAX_DIGEST_NOTE_CHARS)} `)
+      expect([1, 2, 3, 4].map((id) => must(b.getJob(id), 'job').digestNote)).toEqual(['背景を丁寧に', null, null, null])
+      expect(b.getJob(5)?.digestNote).toHaveLength(MAX_DIGEST_NOTE_CHARS)
+      expect(() => replay(6, 'n'.repeat(MAX_DIGEST_NOTE_CHARS + 1))).toThrow(InvariantViolationError)
+      expect(a.getQueueStats().jobs.pending).toBe(5)
     })
 
     test('ignored deliveries are audited but a later accepted re-delivery is re-evaluated (config change)', () => {

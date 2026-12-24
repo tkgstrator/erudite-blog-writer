@@ -9,8 +9,9 @@ import {
   toQueueStatsDto
 } from '@/api/dto'
 import type { ApiDeps } from '@/api/routes'
-import { clampListLimit } from '@/db/queue-store'
+import { clampListLimit, MAX_DIGEST_NOTE_CHARS } from '@/db/queue-store'
 import { replayMergedPullRequest } from '@/replay/replay-pr'
+import { redactSecrets } from '@/security/redact'
 
 const MAX_JSON_BODY_BYTES = 65_536
 const LIMIT_PATTERN = /^\d{1,6}$/
@@ -18,7 +19,8 @@ const LIMIT_PATTERN = /^\d{1,6}$/
 const ReplayRequestSchema = z.strictObject({
   repo: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/, 'repo must be "owner/repo"'),
   prNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-  force: z.boolean().default(false)
+  force: z.boolean().default(false),
+  note: z.string().max(MAX_DIGEST_NOTE_CHARS).optional()
 })
 
 const parseLimit = (value: string | undefined): number | undefined =>
@@ -73,6 +75,12 @@ const replay = (deps: ApiDeps) => async (c: Context) => {
   if ([owner, repo].some((part) => part === '.' || part === '..')) {
     return c.json({ ok: false, error: 'invalid_request', issues: ['repo: invalid owner/repo'] }, 400)
   }
+  const trimmed = parsed.data.note === undefined ? '' : parsed.data.note.trim()
+  const note = trimmed === '' ? undefined : trimmed
+  // Never silently rewrite an operator note: credentials must be removed explicitly (checked before any GitHub call).
+  if (note !== undefined && redactSecrets(note) !== note) {
+    return c.json({ ok: false, error: 'secret_detected', message: 'Remove credentials from the note.' }, 422)
+  }
   const outcome = await replayMergedPullRequest(
     {
       config: deps.config,
@@ -81,7 +89,7 @@ const replay = (deps: ApiDeps) => async (c: Context) => {
       clock: deps.clock,
       getBlogRepoId: deps.getBlogRepoId
     },
-    { owner, repo, prNumber, force }
+    { owner, repo, prNumber, force, note }
   )
   deps.logger.info('manual replay via admin api', { repo: fullName, prNumber, force, ...outcome })
   if (outcome.status === 'enqueued') {

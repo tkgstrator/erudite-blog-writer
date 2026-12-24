@@ -36,7 +36,14 @@ function JobRows({ job, busy, onRetry }: JobRowsProps) {
       <TableRow className={hasError ? 'border-b-0' : undefined}>
         <TableCell className='max-w-80'>
           <div className='truncate font-medium'>{job.sourceRepoFullName}</div>
-          <div className='truncate text-[13px] text-muted-foreground'>{job.prTitle}</div>
+          <div className='flex min-w-0 items-center gap-2 text-[13px] text-muted-foreground'>
+            <span className='truncate'>{job.prTitle}</span>
+            {job.hasDigestNote === true ? (
+              <span className='shrink-0 rounded-sm bg-muted px-1.5 text-[11px] leading-5 text-muted-foreground'>
+                指示あり
+              </span>
+            ) : null}
+          </div>
         </TableCell>
         <TableCell className='whitespace-nowrap tabular-nums'>
           <a

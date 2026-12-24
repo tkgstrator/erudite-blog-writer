@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { createCommitScript, csha, detail, file, item, withCommitApi } from '@tests/commits-harness'
 import { SOURCE } from '@tests/fake-github'
 import { createPipelineHarness, type PipelineHarness } from '@tests/pipeline-harness'
+import { newJob } from '@tests/store-harness'
 import { must, orElse } from '@tests/support'
 import { classifyError, NonRetryableError, RetryableError } from '@/errors'
 import type { GitHubClient } from '@/github/client-types'
@@ -323,6 +324,35 @@ describe('processJob: Editor auto-polish', () => {
     enqueueDigest(s.h, [3], 'second note')
     expect((await s.run({ viaFactory: true, polishMarkdown: marker })).status).toBe('completed')
     expect(s.seen.map((entry) => entry.note)).toEqual(['focus: the cache', 'second note'])
+  })
+
+  test('replayed PR and digest notes reach BOTH the Writer and the Editor (initial draft and appended section)', async () => {
+    const s = setup()
+    s.enableEditor()
+    const instructions: Array<string | undefined> = []
+    const polishMarkdown: PolishMarkdownFn = async (model, llm, input) => {
+      instructions.push(input.instruction)
+      return marker(model, llm, input)
+    }
+    const replay = (n: number, digestNote?: string) =>
+      s.h.store.enqueueManualReplay({
+        requestedAtMs: s.h.clock.nowMs(),
+        job: newJob(n, { sourceRepoId: SOURCE.id, sourceRepoFullName: REPO, digestNote })
+      })
+    const complete = async () => expect((await s.run({ polishMarkdown })).status).toBe('completed')
+    replay(1, '初心者向けに')
+    await complete()
+    replay(2, '設計判断を中心に')
+    await complete()
+    seedCommits(s.h, [5])
+    s.withDetails([5])
+    enqueueDigest(s.h, [5], 'focus: the cache')
+    await complete()
+    replay(3)
+    await complete()
+    const notes = ['初心者向けに', '設計判断を中心に', 'focus: the cache', undefined]
+    expect(s.seen.map((entry) => entry.note)).toEqual(notes)
+    expect(instructions).toEqual(notes)
   })
 
   test('a polish that breaks the H2 structure, or throws, keeps the Writer draft', async () => {

@@ -31,7 +31,7 @@ import type {
 } from '@/types'
 
 export type { EnqueueCommitDigestInput, EnqueueCommitDigestResult } from '@/db/commit-digest-store'
-export { MAX_DIGEST_COMMITS, MAX_DIGEST_NOTE_CHARS } from '@/db/commit-digest-store'
+export { MAX_DIGEST_COMMITS } from '@/db/commit-digest-store'
 export type {
   CommitSyncCasInput,
   CommitSyncWatermark,
@@ -43,7 +43,7 @@ export type {
 } from '@/db/commit-store'
 export type { SqliteDriver, SqliteDriverSource } from '@/db/driver'
 export type { RetryFailedJobResult } from '@/db/job-transitions'
-export { DEFAULT_MAX_ATTEMPTS } from '@/db/queue-store'
+export { DEFAULT_MAX_ATTEMPTS, MAX_DIGEST_NOTE_CHARS } from '@/db/queue-store'
 export type { StoredSettingJson } from '@/db/settings-store'
 
 const randomUUID = (): string => crypto.randomUUID()

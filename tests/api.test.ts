@@ -118,6 +118,53 @@ describe('POST /api/replay', () => {
     expect(fork.h.store.getQueueStats().jobs.pending + loop.h.store.getQueueStats().jobs.pending).toBe(0)
   })
 
+  test('note: trimmed and stored, exposed only as hasDigestNote; blank stores null', async () => {
+    const api = createApiHarness()
+    const noted = await api.json('POST', '/api/replay', { repo: SOURCE_REPO, prNumber: 5, note: '  背景を丁寧に\n' })
+    expect(noted.status).toBe(202)
+    expect(api.h.job(1)).toMatchObject({ jobKind: 'pr', digestNote: '背景を丁寧に' })
+    expect((await api.json('POST', '/api/replay', { repo: SOURCE_REPO, prNumber: 6, note: ' \n ' })).status).toBe(202)
+    expect(api.h.job(2).digestNote).toBeNull()
+    const text = await (await api.call('GET', '/api/status')).text()
+    expect(text).not.toContain('背景を丁寧に')
+    expect(text).not.toContain('"digestNote"')
+    const jobs: ReadonlyArray<{ id: number; hasDigestNote: boolean }> = JSON.parse(text).recentJobs
+    expect(jobs.map((job) => [job.id, job.hasDigestNote])).toEqual([
+      [2, false],
+      [1, true]
+    ])
+  })
+
+  test('note: too long is 400 and secret-like is 422, both before any GitHub call', async () => {
+    const calls: string[] = []
+    const api = createApiHarness({
+      githubClient: (h) => {
+        const client = h.gh.client()
+        return {
+          ...client,
+          getRepository: async (...args) => {
+            calls.push('getRepository')
+            return client.getRepository(...args)
+          },
+          getPullRequest: async (...args) => {
+            calls.push('getPullRequest')
+            return client.getPullRequest(...args)
+          }
+        }
+      }
+    })
+    const replay = (note: string) => api.json('POST', '/api/replay', { repo: SOURCE_REPO, prNumber: 5, note })
+    expect(await replay('n'.repeat(1001))).toMatchObject({ status: 400, body: { error: 'invalid_request' } })
+    expect(await replay('use ghp_abcdefghijklmnopqrstuvwxyz0123456789')).toEqual({
+      status: 422,
+      body: { ok: false, error: 'secret_detected', message: 'Remove credentials from the note.' }
+    })
+    expect(calls).toEqual([])
+    expect(api.h.store.getQueueStats().jobs.pending).toBe(0)
+    expect((await replay('n'.repeat(1000))).status).toBe(202)
+    expect(calls).toEqual(['getRepository', 'getPullRequest'])
+  })
+
   test('rejects malformed requests', async () => {
     const api = createApiHarness()
     expect((await api.json('POST', '/api/replay', { repo: '../..', prNumber: 1 })).status).toBe(400)

@@ -8,7 +8,7 @@ import { type GitHubPrDetails, InvariantViolationError } from '@/types'
 import { ignoreReason, type PullRequestEvent } from '@/webhook/payload'
 
 /**
- * Shared manual replay of one merged source PR (Web UI `POST /api/replay`; runtime-portable).
+ * Shared manual replay of one merged source PR (Web UI `POST /api/replay` and CLI `replay`; runtime-portable).
  * Runs the exact webhook filter chain against LIVE GitHub data. `force` relaxes only the soft repository /
  * branch / author / label policy — never the {@link HARD_IGNORE_REASONS} (structural checks, `DENIED_REPOS` and an
  * invalid stored policy). A forced job is still re-checked against the live policy before any LLM call.
@@ -39,6 +39,8 @@ export interface ReplayPrInput {
   readonly repo: string
   readonly prNumber: number
   readonly force?: boolean | undefined
+  /** Operator focus note for the article (trimmed; blank -> none). Callers reject secret-bearing notes up front. */
+  readonly note?: string | undefined
 }
 
 export type ReplayPrOutcome =
@@ -47,6 +49,11 @@ export type ReplayPrOutcome =
   | { readonly status: 'ignored'; readonly reason: string }
 
 const isSafeSegment = (value: string): boolean => NAME_SEGMENT.test(value) && value !== '.' && value !== '..'
+
+const normalizeNote = (note: string | undefined): string | null => {
+  const trimmed = note === undefined ? '' : note.trim()
+  return trimmed === '' ? null : trimmed
+}
 
 const assertInput = (input: ReplayPrInput): void => {
   if (!isSafeSegment(input.owner) || !isSafeSegment(input.repo)) {
@@ -103,7 +110,8 @@ export async function replayMergedPullRequest(deps: ReplayPrDeps, input: ReplayP
       prTitle: pr.title,
       prUrl: pr.htmlUrl,
       baseBranch: pr.base.ref,
-      mergedAtMs: Date.parse(String(pr.mergedAt))
+      mergedAtMs: Date.parse(String(pr.mergedAt)),
+      digestNote: normalizeNote(input.note)
     }
   })
   if (result.kind === 'accepted') return { status: 'enqueued', jobId: result.jobId }

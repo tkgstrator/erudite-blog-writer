@@ -117,7 +117,11 @@ describe('help and usage', () => {
     [['replay', 'owner/one', 'abc'], 'Invalid PR number'],
     [['retry', '0'], 'Invalid job id'],
     [['backfill', 'owner/one', '--limit', '0'], '--limit must be'],
-    [['backfill', 'owner/one', '--limit'], '--limit must be']
+    [['backfill', 'owner/one', '--limit'], '--limit must be'],
+    [['replay', 'owner/one', '5', '--note'], '--note requires a value'],
+    [['status', '--note', 'x'], '--note only applies to'],
+    [['retry', '1', '--note', 'x'], '--note only applies to'],
+    [['backfill', 'owner/one', '--note', 'x'], '--note only applies to']
   ])('rejects %j with exit code 1', async (argv, message) => {
     const fx = setup()
     expect(await runCli(argv, fx.deps)).toBe(1)
@@ -166,6 +170,28 @@ describe('replay', () => {
     expect(fx.out.join('\n')).toContain('owner/one#5: enqueued (job #')
     expect(fx.store.getQueueStats().jobs.pending).toBe(1)
     expect(fx.closed.count).toBe(1)
+  })
+
+  test('--note is trimmed and persisted; blank stores null', async () => {
+    const fx = setup([pr(5), pr(6)])
+    expect(await runCli(['replay', 'owner/one', '5', '--note', ' 背景を丁寧に '], fx.deps)).toBe(0)
+    expect(await runCli(['replay', 'owner/one', '6', '--note', '  '], fx.deps)).toBe(0)
+    expect(fx.store.getJob(1)?.digestNote).toBe('背景を丁寧に')
+    expect(fx.store.getJob(2)?.digestNote).toBeNull()
+  })
+
+  test.each([
+    ['use ghp_abcdefghijklmnopqrstuvwxyz0123456789', 'secret-like token'],
+    ['n'.repeat(1001), 'at most 1000 characters']
+  ])('rejects an invalid --note before calling GitHub', async (note, message) => {
+    // PR 99 does not exist, so reaching GitHub would report a 404 instead.
+    const fx = setup([])
+    expect(await runCli(['replay', 'owner/one', '99', '--note', note], fx.deps)).toBe(1)
+    const text = fx.err.join('\n')
+    expect(text).toContain(message)
+    expect(text).not.toContain('GitHub 404')
+    expect(text).not.toContain(note)
+    expect(fx.store.getQueueStats().jobs.pending).toBe(0)
   })
 
   test('reports a duplicate cleanly and does not enqueue twice', async () => {

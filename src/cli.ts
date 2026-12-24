@@ -6,12 +6,13 @@ import { loadConfig } from '@/config'
 import type { AppConfig } from '@/config-core'
 import { type JobRow, mapJobRow } from '@/db/rows'
 import { openDatabase } from '@/db/schema'
-import { BlogwriterStore } from '@/db/store'
+import { BlogwriterStore, MAX_DIGEST_NOTE_CHARS } from '@/db/store'
 import { createGitHubAuthProvider } from '@/github/auth'
 import { createGitHubClient, type GitHubClient } from '@/github/client'
 import type { GitHubRepoInfo } from '@/github/schemas'
 import { createNoopLogger, scrubSecrets } from '@/logger'
-import { HARD_IGNORE_REASONS } from '@/replay/replay-pr'
+import { HARD_IGNORE_REASONS, type ReplayPrOutcome, replayMergedPullRequest } from '@/replay/replay-pr'
+import { redactSecrets } from '@/security/redact'
 import { resolveEffectiveRepoPolicy } from '@/settings/repo-policy'
 import type { EnqueueResult, GitHubPrDetails, JobRecord } from '@/types'
 import { ignoreReason, type PullRequestEvent } from '@/webhook/payload'
@@ -161,10 +162,27 @@ const resolveTarget = async (rt: CliRuntime, arg: string): Promise<{ target: Tar
   return { target: { info }, owner, repo }
 }
 
+/** The trimmed `--note` (`undefined` when blank); throws before any GitHub call when it is too long or bears a secret. */
+const replayNote = (options: Options): string | undefined => {
+  const note = options.note === undefined ? '' : options.note.trim()
+  if (note === '') return undefined
+  if (note.length > MAX_DIGEST_NOTE_CHARS) throw new Error(`--note must be at most ${MAX_DIGEST_NOTE_CHARS} characters`)
+  if (redactSecrets(note) !== note) throw new Error('--note contains a secret-like token; remove it first')
+  return note
+}
+
+const replayStatus = (result: ReplayPrOutcome): Pick<Outcome, 'status' | 'jobId' | 'reason'> =>
+  result.status === 'ignored' ? { status: 'skipped', reason: result.reason } : result
+
 const runReplay = async (deps: CliDeps, rt: CliRuntime, args: readonly string[], options: Options): Promise<number> => {
-  const { target, owner, repo } = await resolveTarget(rt, String(args[0]))
-  const pr = await rt.client.getPullRequest(owner, repo, Number(args[1]), 'source')
-  const outcome = enqueuePr(deps, rt, target, pr, options.force)
+  const note = replayNote(options)
+  const [fullName, prNumber] = [String(args[0]), Number(args[1])]
+  const [owner = '', repo = ''] = fullName.split('/')
+  const result = await replayMergedPullRequest(
+    { config: rt.config, store: rt.store, githubClient: rt.client, clock: deps.clock },
+    { owner, repo, prNumber, force: options.force, note }
+  )
+  const outcome: Outcome = { repo: fullName, prNumber, ...replayStatus(result) }
   report(deps, options, [outcome])
   return outcome.status === 'skipped' ? 1 : 0
 }

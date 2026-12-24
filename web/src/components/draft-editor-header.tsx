@@ -112,6 +112,7 @@ export function DraftEditorHeader(props: DraftEditorHeaderProps) {
               : '構造化された下書きのみ推敲できます'
           }
           disabled={!writable || !canPolish || busy}
+          aria-haspopup='dialog'
           onClick={props.onPolish}
         >
           {polishing ? <LoaderCircle className='animate-spin' /> : <Sparkles />}

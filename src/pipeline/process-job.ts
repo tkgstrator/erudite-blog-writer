@@ -127,13 +127,15 @@ function loadAgentOverrides(deps: ProcessJobDeps, logger: Logger): RuntimeAgentS
 /**
  * Editor auto-polish: runs only when `roles.editor.enabled` resolves to a usable Editor (read per call, so saved
  * settings apply to the next generation). Best effort: any Editor failure keeps the Writer draft unless the job
- * aborted. The source gate is NOT best effort: its rejection (or outage) fails the attempt.
+ * aborted. The source gate is NOT best effort: its rejection (or outage) fails the attempt. `instruction` is the
+ * job's sanitized operator note, so the Editor honours the same request as the Writer.
  */
 export function createJobPolisher(
   deps: ProcessJobDeps,
   logger: Logger,
   signal: AbortSignal,
-  assertSource: () => Promise<void>
+  assertSource: () => Promise<void>,
+  instruction?: string
 ): (title: string, body: string) => Promise<string> {
   const polish = deps.polishMarkdown === undefined ? polishDraftMarkdown : deps.polishMarkdown
   return async (title, body) => {
@@ -142,7 +144,13 @@ export function createJobPolisher(
     // Outside the `try`: the fallback below must never swallow a policy rejection.
     await assertSource()
     try {
-      const input = { title, body, signal, stylePrompt: editor.instructions }
+      const input = {
+        title,
+        body,
+        signal,
+        stylePrompt: editor.instructions,
+        ...(instruction === undefined ? {} : { instruction })
+      }
       const result = await polish(createLlmModel(editor.llm), editor.llm, input)
       logger.info('draft polished by editor', { provider: editor.llm.provider, summary: result.summary })
       return result.body
@@ -248,7 +256,8 @@ export async function processJob(
   const title = digestTitle(digestRows(deps, job))
   // Digest jobs carry real short SHAs as their title (prompt, Draft PR body, bot status comment, lifecycle refs).
   const present = (record: JobRecord): JobRecord => (title === null ? record : { ...record, prTitle: title })
-  const note = digest ? sanitizeDigestNote(job.digestNote !== null ? job.digestNote : undefined) : null
+  const note = sanitizeDigestNote(job.digestNote)
+  const focusNote = note === null ? undefined : note
   const base: Omit<PipelineContext, 'job' | 'blog'> = {
     ...deps,
     generator: gateGenerator(resolveJobGenerator(deps, job, logger, assertSource), assertSource),
@@ -260,9 +269,9 @@ export async function processJob(
     botLogin,
     prContext: lazyPrContext(deps, present(job), signal, assertSource),
     assertSource,
-    focusNote: note === null ? undefined : note,
+    focusNote,
     commitCount: digest ? job.commitShas.length : undefined,
-    polish: createJobPolisher(deps, logger, signal, assertSource)
+    polish: createJobPolisher(deps, logger, signal, assertSource, focusNote)
   }
   const step = async (round: number): Promise<void> => {
     if (round >= MAX_REROUTES) throw new RetryableError('REROUTE_LIMIT', `Lifecycle kept changing for job ${job.id}`)

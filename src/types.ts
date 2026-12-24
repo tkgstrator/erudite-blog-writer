@@ -142,6 +142,8 @@ export interface NewJobInput {
   readonly baseBranch: string
   readonly mergedAtMs: number
   readonly maxAttempts?: number
+  /** Operator focus note of a manual replay (trimmed; blank -> `null`; at most `MAX_DIGEST_NOTE_CHARS`). */
+  readonly digestNote?: string | null
 }
 
 interface WebhookDeliveryBase {
