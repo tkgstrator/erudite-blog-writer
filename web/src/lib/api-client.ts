@@ -16,13 +16,17 @@ import type {
   ModelsResponse,
   OwnerScanRequest,
   OwnerScanResponse,
+  PolicyGitHubOwnerReposResponse,
+  PolicyGitHubOwnersResponse,
   PolishDraftRequest,
   PolishDraftResponse,
   ReplayRequest,
   ReplayResponse,
   RepoCommitStatus,
+  RepoPolicyResponse,
   RetryJobResponse,
   RuntimeAgentSettings,
+  RuntimeRepoPolicyDto,
   SaveDraftRequest,
   SaveDraftResponse,
   SettingsResponse,
@@ -72,7 +76,7 @@ const send = async <T>(
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
     cache: 'no-store',
-    credentials: 'omit'
+    credentials: 'same-origin'
   }).catch(() => {
     throw new ApiError(0, 'network_error', { message: 'サーバーに接続できません。' })
   })
@@ -118,9 +122,21 @@ const ERROR_MESSAGES: Readonly<Record<string, string>> = {
   commit_api_unavailable: 'このサーバー設定ではコミット取得 API が利用できません。',
   editor_not_configured:
     'Editor エージェントが利用できません。設定タブでプロバイダ・モデル・API Key の状態を確認してください。',
-  repo_not_allowed: 'このリポジトリは許可リスト (ALLOWED_REPOS) に含まれていません。',
+  repo_not_allowed:
+    'このリポジトリは対象に含まれていません（設定 → 対象リポジトリ、または ALLOWED_REPOS を確認してください）。',
   repo_denied: 'このリポジトリは拒否リスト (DENIED_REPOS) に含まれています。',
-  private_repo_disabled: 'プライベートリポジトリは無効化されています (ALLOW_PRIVATE_REPOS=false)。',
+  private_repo_disabled:
+    'プライベートリポジトリは無効化されています（設定 → 対象リポジトリの全体スイッチ、または ALLOW_PRIVATE_REPOS を確認してください）。',
+  private_repo_not_allowed:
+    'このプライベートリポジトリは対象外です（設定 → 対象リポジトリで「プライベートを含める」を確認してください）。',
+  policy_invalid:
+    '保存済みの対象リポジトリ設定が不正なため拒否しています。設定 → 対象リポジトリで保存し直してください。',
+  source_repo_not_found: '元のリポジトリが見つからないため、推敲できません。削除またはアクセス権を確認してください。',
+  source_repo_mismatch: '元のリポジトリ名が別のリポジトリを指しているため、推敲できません。',
+  policy_unavailable: '対象リポジトリ設定を一時的に読み込めません。しばらく待ってから再試行してください。',
+  invalid_policy: '対象リポジトリ設定の内容が不正です。',
+  invalid_policy_config: '出力先または拒否リストのリポジトリは選択できません。',
+  invalid_owner: 'オーナー名の形式が正しくありません。',
   internal_error: 'サーバー内部エラーが発生しました。'
 }
 
@@ -192,7 +208,13 @@ export function createApiClient(token: string, options: ApiClientOptions = {}) {
     saveSettings: (body: RuntimeAgentSettings): Promise<SettingsResponse> => call('PUT', '/api/settings', body),
     resetSettings: (): Promise<SettingsResponse> => call('DELETE', '/api/settings'),
     testConnectivity: (body: ConnectivityTestRequest): Promise<ConnectivityTestResponse> =>
-      call('POST', '/api/settings/test', body)
+      call('POST', '/api/settings/test', body),
+    getRepoPolicy: (): Promise<RepoPolicyResponse> => call('GET', '/api/policy'),
+    saveRepoPolicy: (body: RuntimeRepoPolicyDto): Promise<RepoPolicyResponse> => call('PUT', '/api/policy', body),
+    resetRepoPolicy: (): Promise<RepoPolicyResponse> => call('DELETE', '/api/policy'),
+    discoverGitHubOwners: (): Promise<PolicyGitHubOwnersResponse> => call('GET', '/api/policy/github/owners'),
+    discoverGitHubOwnerRepos: (owner: string): Promise<PolicyGitHubOwnerReposResponse> =>
+      call('GET', `/api/policy/github/owners/${encodeURIComponent(owner)}/repos`)
   }
 }
 

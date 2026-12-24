@@ -167,7 +167,7 @@ async function ensureDraftPr(
 
 /** Branch -> initial commit -> Draft PR -> status comment -> `active` -> job completed. */
 export async function runCreateFlow(p: PipelineContext, reserved: DraftLifecycleRecord): Promise<FlowOutcome> {
-  // Live source identity + policy gate BEFORE the branch is created (no-op re-check when already validated).
+  // Live source identity + policy gate BEFORE the branch is created.
   if (!p.job.reconcileOnly) await p.assertSource()
   const { lifecycle, headOid } = await pinBranch(p, reserved)
   const committed = await commitInitialDraft(p, lifecycle, headOid)

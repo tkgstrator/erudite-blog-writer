@@ -5,15 +5,16 @@ import {
   type SyncCommitsDeps,
   syncRepoCommits
 } from '@/commits/sync-commits'
-import { BlogwriterError } from '@/errors'
+import { BlogwriterError, PolicyUnavailableError } from '@/errors'
 import { GITHUB_OWNER_PATTERN, type GitHubCommitApi, type GitHubOwnerRepoItem } from '@/github/client-types'
+import { allowsPrivateForOwner, resolveEffectiveRepoPolicy } from '@/settings/repo-policy'
 import { evaluateRepositoryPolicy } from '@/webhook/payload'
 
 /**
  * Owner / organization batch scan (Workers-portable): discover the owner's most recently pushed repositories,
  * drop archived / disabled / fork / policy-rejected / idle ones, then run `syncRepoCommits` SEQUENTIALLY on the
  * newest `maxRepos` (bounded subrequests and no concurrent SQLite writers). One failing repository never aborts
- * the batch; only cancellation (`signal`) does.
+ * the batch; only cancellation (`signal`) and an unavailable policy store do.
  */
 
 export const OWNER_PATTERN = GITHUB_OWNER_PATTERN
@@ -92,7 +93,7 @@ const failed = (repo: GitHubOwnerRepoItem, error: string): OwnerScannedRepoDto =
   error
 })
 
-/** Scans one repository; a rejection or a thrown error becomes a failed row (cancellation is rethrown). */
+/** Scans one repository; a rejection or a thrown error becomes a failed row (cancellation and policy outages are rethrown). */
 const scanOne = async (
   deps: SyncOwnerDeps,
   repo: GitHubOwnerRepoItem,
@@ -115,7 +116,7 @@ const scanOne = async (
       truncated: result.truncated
     }
   } catch (error) {
-    if (signal?.aborted === true) throw error
+    if (signal?.aborted === true || error instanceof PolicyUnavailableError) throw error
     return failed(repo, errorCode(error))
   }
 }
@@ -149,7 +150,18 @@ export async function syncOwnerCommits(deps: SyncOwnerDeps, input: SyncOwnerInpu
   const includeForks = input.includeForks === true
   const maxRepos = clampMaxRepos(input.maxRepos)
 
-  const discovered = await deps.client.listOwnerRepositories(owner, { maxPages: OWNER_DISCOVERY_PAGES, signal })
+  const before = resolveEffectiveRepoPolicy(deps.config, deps.store)
+  if (before.source === 'invalid_fail_closed') return { ok: false, reason: 'policy_invalid' }
+  const includePrivate = allowsPrivateForOwner(before, owner)
+  const discovered = await deps.client.listOwnerRepositories(owner, {
+    maxPages: OWNER_DISCOVERY_PAGES,
+    includePrivate,
+    // The env policy keeps its original listing; only an explicit per-owner opt-in reads the App installation.
+    preferInstallation: includePrivate && before.source === 'stored',
+    signal
+  })
+  // The policy may have changed while GitHub answered; `syncRepoCommits` resolves it again per repository.
+  const policy = resolveEffectiveRepoPolicy(deps.config, deps.store)
   const cutoffMs = deps.clock.nowMs() - (days + IDLE_BUFFER_DAYS) * MS_PER_DAY
   const blog = `${deps.config.blog.owner}/${deps.config.blog.repo}`
   const blogRepoId = deps.getBlogRepoId === undefined ? undefined : deps.getBlogRepoId()
@@ -157,7 +169,7 @@ export async function syncOwnerCommits(deps: SyncOwnerDeps, input: SyncOwnerInpu
   const classify = (repo: GitHubOwnerRepoItem): Skip | null => {
     if (repo.archived || repo.disabled) return 'idle'
     if (!includeForks && repo.fork) return 'fork'
-    const reason = evaluateRepositoryPolicy(deps.config.policy, repo.fullName, repo.private, blog, blogRepoId, repo.id)
+    const reason = evaluateRepositoryPolicy(policy, repo.fullName, repo.private, blog, blogRepoId, repo.id)
     if (reason !== null) return 'policy'
     return repo.pushedAtMs !== null && repo.pushedAtMs < cutoffMs ? 'idle' : null
   }

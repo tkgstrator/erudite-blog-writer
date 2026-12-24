@@ -11,7 +11,7 @@ const NAV: readonly { readonly value: WorkspaceTab; readonly label: string; read
   { value: 'drafts', label: '下書き', title: '下書きの推敲とプレビュー' },
   { value: 'commits', label: 'コミット', title: '未執筆のコミットから記事を作成' },
   { value: 'jobs', label: 'キュー', title: 'ジョブキューとリプレイ' },
-  { value: 'settings', label: '設定', title: 'LLM エージェントの設定' }
+  { value: 'settings', label: '設定', title: 'LLM エージェントと対象リポジトリの設定' }
 ]
 
 interface HeaderBarProps {

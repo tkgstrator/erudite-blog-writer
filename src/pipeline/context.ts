@@ -12,8 +12,15 @@ import type { ArticleGenerator } from '@/llm/generator'
 import type { Logger } from '@/logger'
 import type { DraftLifecycleRecord, GitHubIssueComment, JobRecord, MergedPrRef, PrPromptContext } from '@/types'
 
-/** Builds the per-job `ArticleGenerator` from the effective (settings-resolved) LLM config and style prompt. */
-export type GeneratorFactory = (llmConfig: LlmConfig, stylePrompt: string | undefined) => ArticleGenerator
+/**
+ * Builds the per-job `ArticleGenerator` from the effective (settings-resolved) LLM config and style prompt. A factory
+ * whose generator can send more than one provider request per call must run `beforeRequest` before each of them.
+ */
+export type GeneratorFactory = (
+  llmConfig: LlmConfig,
+  stylePrompt: string | undefined,
+  beforeRequest: () => Promise<void>
+) => ArticleGenerator
 
 /** Editor polish implementation (`polishDraftMarkdown`; injectable for tests). */
 export type PolishMarkdownFn = typeof polishDraftMarkdown
@@ -64,13 +71,16 @@ export interface PipelineContext extends PipelineDeps {
   readonly botLogin: string
   /** Lazily fetched, budgeted and redacted source PR / commit-digest context (only built when the LLM is needed). */
   readonly prContext: () => Promise<PrPromptContext>
-  /** Memoized live source repository identity + policy gate (run before any branch creation or LLM call). */
+  /** Live source repository identity + current policy gate (run before any branch creation and every LLM request). */
   readonly assertSource: () => Promise<void>
   /** Sanitized, untrusted operator focus note of a commit digest (`undefined` for PR jobs / no note). */
   readonly focusNote: string | undefined
   /** Number of commits of a `commit_digest` job (`undefined` for PR jobs). */
   readonly commitCount: number | undefined
-  /** Editor auto-polish: the polished Markdown, or `body` unchanged when disabled / rejected / failed. */
+  /**
+   * Editor auto-polish: the polished Markdown, or `body` unchanged when disabled / rejected / failed. Rejects when the
+   * source gate does.
+   */
   readonly polish: (title: string, body: string) => Promise<string>
 }
 

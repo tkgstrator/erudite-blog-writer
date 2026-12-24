@@ -8,6 +8,7 @@ import {
   type GitHubRepoCommitItem,
   isRepoCommitItem
 } from '@/github/client-types'
+import { type EffectiveRepoPolicy, type PolicyStorePort, resolveEffectiveRepoPolicy } from '@/settings/repo-policy'
 import type { RepoCommitInput, RepoCommitSyncRecord } from '@/types'
 import { evaluateRepositoryPolicy } from '@/webhook/payload'
 
@@ -37,7 +38,7 @@ export type CommitSyncState = RepoCommitSyncRecord
 /** Store port (the exact `BlogwriterStore` methods; tests may pass a structural fake). */
 export type CommitSyncStorePort = Pick<
   BlogwriterStore,
-  'getRepoCommitSync' | 'upsertSyncedCommits' | 'upsertCommitSyncCas'
+  'getRepoCommitSync' | 'upsertSyncedCommits' | 'upsertCommitSyncCas' | 'getSettingJson'
 >
 
 export interface SyncCommitsDeps {
@@ -101,14 +102,30 @@ const parseRepo = (fullName: string): { readonly owner: string; readonly repo: s
   return safe(owner) && safe(repo) ? { owner, repo } : null
 }
 
-/** Concrete `owner/repo` allowlist entries (no wildcards, not denied, not the blog repo) for UI suggestions. */
-export function listConfiguredConcreteRepos(config: Pick<AppConfig, 'policy' | 'blog'>): readonly string[] {
+/** `owner/repo` entries named by the effective policy (`owner/*` wildcards included for env). */
+const namedRepos = (policy: EffectiveRepoPolicy): readonly string[] => {
+  switch (policy.source) {
+    case 'env':
+      return policy.allowedRepos
+    case 'stored':
+      return policy.owners.flatMap((rule) => rule.repos.map((repo) => `${rule.owner}/${repo}`))
+    case 'invalid_fail_closed':
+      return []
+  }
+}
+
+/** Concrete `owner/repo` policy entries (no wildcards, not denied, not the blog repo) for UI suggestions. */
+export function listConfiguredConcreteRepos(
+  config: Pick<AppConfig, 'policy' | 'blog'>,
+  store: PolicyStorePort
+): readonly string[] {
   const blog = `${config.blog.owner}/${config.blog.repo}`
-  return config.policy.allowedRepos.filter(
+  const policy = resolveEffectiveRepoPolicy(config, store)
+  return namedRepos(policy).filter(
     (entry) =>
       !entry.endsWith('/*') &&
       parseRepo(entry) !== null &&
-      evaluateRepositoryPolicy({ ...config.policy, allowAllPublicRepos: false }, entry, false, blog) === null
+      evaluateRepositoryPolicy(policy, entry, false, blog) === null
   )
 }
 
@@ -254,7 +271,7 @@ export async function syncRepoCommits(deps: SyncCommitsDeps, input: SyncCommitsI
   const info = await deps.client.getRepository(parsed.owner, parsed.repo, 'source', { bypassCache: true })
   const blog = `${deps.config.blog.owner}/${deps.config.blog.repo}`
   const blogRepoId = deps.getBlogRepoId === undefined ? undefined : deps.getBlogRepoId()
-  const policy = deps.config.policy
+  const policy = resolveEffectiveRepoPolicy(deps.config, deps.store)
   const reasons = [info.fullName, input.repoFullName].map((name) =>
     evaluateRepositoryPolicy(policy, name, info.private, blog, blogRepoId, info.id)
   )

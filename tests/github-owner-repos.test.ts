@@ -45,9 +45,10 @@ const routes =
 const privateClient = (handler: FakeHandler) => {
   const stub = createStubAuth()
   const { fetchImpl, calls } = createFakeFetch(handler)
-  const config = { ...patConfig('ghp_test'), policy: { allowPrivateRepos: true } }
-  const client = createGitHubClient(stub.provider, config, createManualClock(CLIENT_NOW_MS), undefined, fetchImpl)
-  return { client, calls }
+  const clock = createManualClock(CLIENT_NOW_MS)
+  const client = createGitHubClient(stub.provider, patConfig('ghp_test'), clock, undefined, fetchImpl)
+  const listPrivate = (owner: string) => client.listOwnerRepositories(owner, { includePrivate: true })
+  return { client, calls, listPrivate }
 }
 
 describe('listOwnerRepositories', () => {
@@ -128,33 +129,47 @@ describe('listOwnerRepositories', () => {
     expect(f.calls).toHaveLength(2)
   })
 
-  test('ALLOW_PRIVATE_REPOS: GET /user/repos filtered to the owner when the credential is that user', async () => {
+  test('includePrivate: GET /user/repos filtered to the owner when the credential is that user', async () => {
     const own = privateClient(
       routes({
         '/user/repos': () =>
           jsonResponse(200, [repoJson('alice/secret', 7, { private: true }), repoJson('someone/else', 8)])
       })
     )
-    const repos = await own.client.listOwnerRepositories('Alice')
+    const repos = await own.listPrivate('Alice')
     expect(repos.map((r) => [r.fullName, r.private])).toEqual([['alice/secret', true]])
     expect(own.calls[1]?.url.searchParams.get('affiliation')).toBe('owner')
     expect(callsTo(own.calls, 'GET', '/users/Alice/repos')).toHaveLength(0)
   })
 
-  test('ALLOW_PRIVATE_REPOS: another user or a forbidden /user/repos falls back to the public listing', async () => {
+  test('includePrivate: another user or a forbidden /user/repos falls back to the public listing', async () => {
     const publicRepos = () => jsonResponse(200, page('bob', 0, 1))
     const other = privateClient(
       routes({ '/user/repos': () => jsonResponse(200, [repoJson('alice/x', 1)]), '/users/bob/repos': publicRepos })
     )
-    expect((await other.client.listOwnerRepositories('bob')).map((r) => r.fullName)).toEqual(['bob/r0'])
+    expect((await other.listPrivate('bob')).map((r) => r.fullName)).toEqual(['bob/r0'])
     const forbidden = privateClient(
       routes({
         '/user/repos': () => jsonResponse(403, { message: 'Resource not accessible by integration' }),
         '/users/bob/repos': publicRepos
       })
     )
-    expect(await forbidden.client.listOwnerRepositories('bob')).toHaveLength(1)
+    expect(await forbidden.listPrivate('bob')).toHaveLength(1)
     expect(forbidden.calls.map((c) => c.url.pathname)).toEqual(['/orgs/bob/repos', '/user/repos', '/users/bob/repos'])
+  })
+
+  test('includePrivate is decided per call on one client (a policy change needs no new client)', async () => {
+    const f = privateClient(
+      routes({
+        '/user/repos': () => jsonResponse(200, [repoJson('alice/secret', 7, { private: true })]),
+        '/users/alice/repos': () => jsonResponse(200, [repoJson('alice/open', 8)])
+      })
+    )
+    const names = async (includePrivate: boolean) =>
+      (await f.client.listOwnerRepositories('alice', { includePrivate })).map((repo) => repo.fullName)
+    expect(await names(false)).toEqual(['alice/open'])
+    expect(await names(true)).toEqual(['alice/secret'])
+    expect(await names(false)).toEqual(['alice/open'])
   })
 
   test('rate limits are not swallowed by the fallback', async () => {
@@ -168,6 +183,6 @@ describe('listOwnerRepositories', () => {
           )
       })
     )
-    expect(await errorOf(limited.client.listOwnerRepositories('bob'))).toBeInstanceOf(RateLimitError)
+    expect(await errorOf(limited.listPrivate('bob'))).toBeInstanceOf(RateLimitError)
   })
 })

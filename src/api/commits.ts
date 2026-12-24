@@ -8,14 +8,16 @@ import { MAX_DIGEST_COMMITS } from '@/db/commit-digest-store'
 import { MAX_COMMIT_LIST_LIMIT, MAX_STATUS_UPDATE_SHAS, normalizeCommitShas } from '@/db/commit-store'
 import { BRANCH_NAME_PATTERN } from '@/github/client-types'
 import { hasCommitApi } from '@/pipeline/context'
+import { checkLiveSource } from '@/pipeline/source-check'
 import { redactSecrets } from '@/security/redact'
+import { resolveEffectiveRepoPolicy } from '@/settings/repo-policy'
 import { REPO_COMMIT_STATUSES, type RepoCommitRecord, type RepoCommitStatus, type RepoCommitSyncRecord } from '@/types'
 import { evaluateRepositoryPolicy } from '@/webhook/payload'
 
 /**
- * Commit cache & digest admin API (`/api/commits/*`). Listing / status / generate only read the SQLite cache; the
- * scan reads GitHub live. Cached reads evaluate the repository policy assuming PUBLIC visibility (visibility is not
- * cached): an exact allowlist entry still passes, and both the scan and the pipeline re-check visibility live.
+ * Commit cache & digest admin API (`/api/commits/*`). Listing and status edits only touch the SQLite cache and
+ * evaluate the repository policy assuming PUBLIC visibility (visibility is not cached): commits cached while a
+ * repository was allowed stay readable after a private opt-out. Scan and generate read identity + visibility live.
  */
 
 const MAX_JSON_BODY_BYTES = 65_536
@@ -69,7 +71,8 @@ const cachedRepoByName = (deps: ApiDeps, fullName: string): CachedRepo | null =>
 const cachedPolicyReason = (deps: ApiDeps, fullName: string, repoId: number): string | null => {
   const blog = `${deps.config.blog.owner}/${deps.config.blog.repo}`
   const blogRepoId = deps.getBlogRepoId === undefined ? undefined : deps.getBlogRepoId()
-  return evaluateRepositoryPolicy(deps.config.policy, fullName, false, blog, blogRepoId, repoId)
+  const policy = resolveEffectiveRepoPolicy(deps.config, deps.store)
+  return evaluateRepositoryPolicy(policy, fullName, false, blog, blogRepoId, repoId)
 }
 
 export const toRepoCommitDto = (commit: RepoCommitRecord) => ({
@@ -132,7 +135,7 @@ const listRepos = (deps: ApiDeps) => (c: Context) =>
       .listSyncedRepoSummaries()
       .filter((summary) => cachedPolicyReason(deps, summary.sourceRepoFullName, summary.sourceRepoId) === null)
       .map((summary) => ({ ...toSyncDto(summary), counts: { ...summary.counts } })),
-    configuredRepos: listConfiguredConcreteRepos(deps.config)
+    configuredRepos: listConfiguredConcreteRepos(deps.config, deps.store)
   })
 
 const listCommits = (deps: ApiDeps) => (c: Context) => {
@@ -196,7 +199,7 @@ const scanCommits = (deps: ApiDeps) => async (c: Context) => {
   return c.json({ ...result, ok: true }, 200)
 }
 
-/** Shared repo lookup + policy gate for the cache-mutating routes. */
+/** Shared repo lookup + cached-data policy gate for status edits and (before its live check) generate. */
 const gateRepo = (deps: ApiDeps, c: Context, repoId: number): CachedRepo | Response => {
   const repo = cachedRepoById(deps, repoId)
   if (repo === null) return c.json({ ok: false, error: 'repo_not_synced' }, 404)
@@ -229,6 +232,14 @@ const generateDigest = (deps: ApiDeps) => async (c: Context) => {
   // Bound the selection BEFORE any SQL (same rule as the store: 1..MAX_DIGEST_COMMITS unique 40-hex SHAs).
   const selected = normalizeCommitShas(shas, MAX_DIGEST_COMMITS)
   if (selected === null) return c.json({ ok: false, error: 'invalid_commit_shas' }, 422)
+  const client = deps.githubClient
+  if (client === undefined) return c.json({ ok: false, error: 'github_client_unavailable' }, 503)
+  // Fresh identity + visibility; unavailable metadata throws. No await between this verdict and the enqueue below.
+  const verdict = await checkLiveSource(
+    { config: deps.config, store: deps.store, client, getBlogRepoId: deps.getBlogRepoId, logger: deps.logger },
+    repo
+  )
+  if (!verdict.ok) return c.json({ ok: false, error: verdict.reason, message: verdict.message }, 403)
   const newest = deps.store.getRepoCommitsByShas(repoId, selected).at(-1)
   const [latestSync] = repo.syncs
   const branchName =

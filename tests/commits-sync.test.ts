@@ -130,7 +130,8 @@ describe('syncRepoCommits', () => {
     const racing: CommitSyncStorePort = {
       getRepoCommitSync: (id, branch) => s.store.getRepoCommitSync(id, branch),
       upsertSyncedCommits: (input) => s.store.upsertSyncedCommits(input),
-      upsertCommitSyncCas: () => ({ updated: false })
+      upsertCommitSyncCas: () => ({ updated: false }),
+      getSettingJson: (key) => s.store.getSettingJson(key)
     }
     const result = ok(await s.sync({ store: racing }))
     expect(result.watermarkConflict).toBe(true)

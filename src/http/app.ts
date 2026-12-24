@@ -4,6 +4,7 @@ import { apiErrorResponse, createApiRoutes } from '@/api/routes'
 import type { Clock } from '@/clock'
 import type { AppConfig } from '@/config-core'
 import type { BlogwriterStore } from '@/db/store'
+import { PolicyUnavailableError } from '@/errors'
 import type { GitHubClient } from '@/github/client'
 import type { polishDraftMarkdown } from '@/llm/editor-polish'
 import type { ModelCatalog } from '@/llm/models'
@@ -20,6 +21,8 @@ export interface CoreAppDeps {
   readonly runtime: 'docker' | 'cloudflare-workers'
   readonly githubClient?: GitHubClient
   readonly getBlogRepoId?: () => number | undefined
+  /** Blog repository visibility from the startup / warmup read (`undefined` while unknown). */
+  readonly getBlogRepoPrivate?: () => boolean | undefined
   readonly blogRepoId?: number
   readonly onJobEnqueued?: () => void | Promise<void>
   readonly onDuplicateDelivery?: () => void | Promise<void>
@@ -113,6 +116,7 @@ export function createCoreApp(deps: CoreAppDeps): Hono {
       runtime: deps.runtime,
       githubClient: deps.githubClient,
       getBlogRepoId: resolveBlogRepoIdGetter(deps),
+      getBlogRepoPrivate: deps.getBlogRepoPrivate,
       onJobEnqueued: deps.onJobEnqueued,
       onDuplicateDelivery: deps.onDuplicateDelivery,
       polishDraft: deps.polishDraft,
@@ -126,7 +130,8 @@ export function createCoreApp(deps: CoreAppDeps): Hono {
     if (error instanceof HTTPException) return error.getResponse()
     // The logger redacts secrets; the client only ever sees a stable error code.
     logger.error('unhandled request error', { error, method: c.req.method, path: c.req.path })
-    if (isApiPath(c.req.path)) return apiErrorResponse(error, c)
+    // A webhook whose policy could not be read is answered `503` and never recorded, so a redelivery is processed.
+    if (isApiPath(c.req.path) || error instanceof PolicyUnavailableError) return apiErrorResponse(error, c)
     return c.json({ ok: false, error: 'internal_error' }, 500)
   })
 

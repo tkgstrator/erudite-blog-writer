@@ -149,6 +149,26 @@ describe('coordinator fetch', () => {
     expect(await jobsOf(runtime)).toHaveLength(1)
   })
 
+  test('PUT / DELETE /api/policy apply to the next webhook on the same Durable Object', async () => {
+    const { runtime, ctx } = setup()
+    const policy = (method: string, body?: unknown) =>
+      runtime.fetch(
+        new Request('https://coordinator/api/policy', {
+          method,
+          headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+          body: body === undefined ? undefined : JSON.stringify(body)
+        })
+      )
+    const paused = await policy('PUT', { version: 1, allowPrivateRepos: false, owners: [] })
+    expect(await paused.json()).toMatchObject({ source: 'stored' })
+    expect(await (await webhook(runtime, 1)).json()).toMatchObject({ status: 'ignored', reason: 'repo_not_allowed' })
+    expect((await policy('DELETE')).status).toBe(200)
+    expect((await webhook(runtime, 2)).status).toBe(202)
+    await ctx.settle()
+    // The warmup read also feeds the publication disclosure of the policy UI.
+    expect(await (await policy('GET')).json()).toMatchObject({ source: 'env', blogRepoPublic: true })
+  })
+
   test('startup config error: fetch answers 503 and alarm() re-arms in 60s without throwing', async () => {
     const { runtime, calls } = setup({ env: { ...ENV, GITHUB_WEBHOOK_SECRET: '' } })
     const res = await runtime.fetch(new Request('https://coordinator/healthz'))

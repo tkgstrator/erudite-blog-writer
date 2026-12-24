@@ -19,7 +19,13 @@ const errorLines = (error: unknown): readonly string[] => {
 
 const serialize = (form: FormState): string => JSON.stringify(toSettings(form))
 
-export function SettingsPanel({ client }: { readonly client: ApiClient }) {
+interface AgentSettingsPanelProps {
+  readonly client: ApiClient
+  /** Unsaved edits or an invalid stored document, for the sub-tab's warning dot. */
+  readonly onAttentionChange: (attention: boolean) => void
+}
+
+export function AgentSettingsPanel({ client, onAttentionChange }: AgentSettingsPanelProps) {
   const [data, setData] = useState<SettingsResponse | null>(null)
   // True only after GET /api/settings succeeded: until then the form is empty and must never be saved.
   const [loaded, setLoaded] = useState(false)
@@ -77,6 +83,11 @@ export function SettingsPanel({ client }: { readonly client: ApiClient }) {
   const canSaveHeader = loaded && !busy && (dirty || data?.storedInvalid === true)
   const models = catalog === null ? [] : catalog.models
   const off = !loaded || busy
+  const attention = dirty || data?.storedInvalid === true
+
+  useEffect(() => {
+    onAttentionChange(attention)
+  }, [attention, onAttentionChange])
 
   const save = async () => {
     if (!loaded) return

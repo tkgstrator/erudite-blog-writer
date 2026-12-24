@@ -4,6 +4,7 @@ import type { AppConfig } from '@/config-core'
 import type { BlogwriterStore } from '@/db/store'
 import type { Logger } from '@/logger'
 import { PayloadTooLargeError, readBodyWithLimit, verifyGitHubSignature } from '@/security/hmac'
+import { resolveEffectiveRepoPolicy } from '@/settings/repo-policy'
 import type { EnqueueResult } from '@/types'
 import { ignoreReason, type PullRequestEvent, PullRequestEventSchema } from '@/webhook/payload'
 
@@ -136,7 +137,10 @@ export function createWebhookHandler(deps: WebhookHandlerDeps): (c: Context) => 
 
     const parsed = PullRequestEventSchema.safeParse(json.value)
     if (!parsed.success) return c.json({ ok: false, error: 'invalid_payload' }, 400)
-    const reason = ignoreReason(config, parsed.data, { blogRepoId: liveBlogRepoId() }, blogFullName)
+    // Resolved per delivery, so a policy saved in the Web UI applies to the very next webhook. A storage failure
+    // escapes (`503 policy_unavailable`) before the delivery is recorded; it must not be acknowledged as ignored.
+    const repoPolicy = resolveEffectiveRepoPolicy(config, store, logger)
+    const reason = ignoreReason(config, parsed.data, { blogRepoId: liveBlogRepoId() }, blogFullName, repoPolicy)
     return reason === null ? enqueue(c, deliveryId, parsed.data) : ignored(c, deliveryId, event, reason, parsed.data)
   }
 }

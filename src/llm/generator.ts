@@ -57,6 +57,8 @@ export interface GenerateOutcome {
 export type GenerateTextImpl = (request: GenerateRequest) => Promise<GenerateOutcome>
 
 export interface ArticleGeneratorDeps {
+  /** Runs before EVERY provider request, including the plain-text fallback; a rejection stops that request. */
+  readonly beforeRequest?: (() => Promise<void>) | undefined
   readonly generateTextImpl?: GenerateTextImpl
 }
 
@@ -223,6 +225,7 @@ export function createArticleGenerator(
     signal: AbortSignal,
     structured: boolean
   ): Promise<unknown> => {
+    await deps.beforeRequest?.()
     const abortSignal = AbortSignal.any([signal, AbortSignal.timeout(config.timeoutMs)])
     const request: GenerateRequest = {
       model,
