@@ -1,0 +1,19 @@
+language js
+
+or {
+  `import $_ from $src`,
+  `import type $_ from $src`,
+  `import $src`,
+  `import($src)`,
+  `export { $_ } from $src`,
+  `export type { $_ } from $src`,
+  `export * from $src`,
+  `export * as $_ from $src`
+} where {
+  $src <: r"^['\"]\.\.?/.*['\"]$",
+  register_diagnostic(
+    span = $src,
+    message = "Avoid relative imports; use `@` path aliases (e.g. `@client/...`, `@server/...`, `@shared/...`).",
+    severity = "warn"
+  )
+}

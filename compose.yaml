@@ -1,0 +1,48 @@
+# blogwriter — Docker Compose
+#
+# Local:      cp .env.example .env && docker compose up -d --build
+# Deployment: IMAGE_REF=ghcr.io/<owner>/blogwriter@sha256:... docker compose up -d --wait
+#             (the deployment workflow exports IMAGE_REF so the exact pushed digest is deployed)
+#
+# `./data` is bind-mounted at /data and must be writable by the container user
+# (`bun`, uid 1000):  mkdir -p data && sudo chown 1000:1000 data
+services:
+  blogwriter:
+    image: ${IMAGE_REF:-blogwriter:local}
+    build: .
+    init: true
+    env_file: .env
+    environment:
+      # Fixed inside the container so the published-port mapping and healthcheck stay valid
+      # even when `.env` sets PORT for the host-side mapping below.
+      PORT: "3000"
+      DATA_DIR: /data
+      # Disable Bun's on-disk transpiler cache so `read_only: true` runs without cache-write warnings.
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0"
+    ports:
+      - "127.0.0.1:${PORT:-3000}:3000"
+    volumes:
+      - ./data:/data
+      # When using GITHUB_APP_PRIVATE_KEY_PATH, mount the PEM read-only, e.g.:
+      # - ./secrets/github-app.pem:/run/secrets/github-app.pem:ro
+    restart: unless-stopped
+    stop_grace_period: 35s # > SHUTDOWN_GRACE_MS (25s)
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:3000/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3

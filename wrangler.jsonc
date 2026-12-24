@@ -1,0 +1,178 @@
+// Cloudflare Workers runtime for blogwriter (SQLite Durable Object + Workers Static Assets).
+//
+// SINGLE-ACTIVE-WRITER: deploy EITHER this Worker OR the Docker/Bun service against a given blog repository.
+// Named environments do NOT inherit top-level vars / durable_objects / assets / migrations, so each one repeats them.
+// The top-level config is dev-only ("blogwriter-dev"): a bare `wrangler deploy` can never overwrite production.
+//
+// Secrets (never in vars): `wrangler secret put <NAME> --env <staging|production>`
+//   GITHUB_WEBHOOK_SECRET, GITHUB_TOKEN (+ optional BLOG_GITHUB_TOKEN) or GITHUB_APP_ID + GITHUB_APP_PRIVATE_KEY,
+//   LLM_API_KEY and/or per-provider OPENAI_API_KEY, ANTHROPIC_API_KEY, GOOGLE_API_KEY (alias GEMINI_API_KEY),
+//   ADMIN_API_TOKEN (>= 32 chars). Local dev: put them in `.dev.vars`.
+// LLM API keys are ENV-ONLY (Workers Secrets): never in `vars`, never editable or shown in the Web UI (it only displays
+// whether each provider's key is configured). Optional vars: LLM_EFFORT (low|medium|high|max), OPENAI_BASE_URL,
+// ANTHROPIC_BASE_URL, GOOGLE_BASE_URL. Writer / Editor roles are chosen in the Web UI.
+// Placeholders to replace per deployment: ALLOWED_REPOS, LLM_BASE_URL / LLM_MODEL (any OpenAI-compatible gateway).
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "blogwriter-dev",
+  "main": "src/worker-entry.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "./dist/web",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/webhooks",
+      "/webhooks/*",
+      "/api",
+      "/api/*",
+      "/healthz"
+    ]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "BLOGWRITER_COORDINATOR",
+        "class_name": "BlogwriterCoordinator"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["BlogwriterCoordinator"]
+    }
+  ],
+  "vars": {
+    "LOG_LEVEL": "debug",
+    "GITHUB_AUTH_MODE": "pat",
+    "BLOG_REPO_OWNER": "tkgstrator",
+    "BLOG_REPO_NAME": "erudite-blog-contents",
+    "BLOG_BASE_BRANCH": "master",
+    "BLOG_TIMEZONE": "Asia/Tokyo",
+    "BLOG_DEFAULT_AUTHORS": "tkgstrator",
+    "ALLOWED_REPOS": "tkgstrator/*,qtmleap/*",
+    "ALLOW_ALL_PUBLIC_REPOS": "false",
+    "ALLOW_PRIVATE_REPOS": "true",
+    "TARGET_BRANCH_MODE": "default",
+    "FREEZE_WHEN_READY_FOR_REVIEW": "true",
+    "LLM_PROVIDER": "openai",
+    "LLM_MODEL": "gpt-6.3-astra",
+    "LLM_SUPPORTS_STRUCTURED_OUTPUTS": "true",
+    "LLM_TIMEOUT_MS": "90000",
+    "GITHUB_TIMEOUT_MS": "20000",
+    "JOB_LEASE_MS": "120000"
+  },
+  "env": {
+    "staging": {
+      "name": "blogwriter-staging",
+      "observability": {
+        "enabled": true
+      },
+      "assets": {
+        "directory": "./dist/web",
+        "binding": "ASSETS",
+        "not_found_handling": "single-page-application",
+        "run_worker_first": [
+          "/webhooks",
+          "/webhooks/*",
+          "/api",
+          "/api/*",
+          "/healthz"
+        ]
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "BLOGWRITER_COORDINATOR",
+            "class_name": "BlogwriterCoordinator"
+          }
+        ]
+      },
+      "migrations": [
+        {
+          "tag": "v1",
+          "new_sqlite_classes": ["BlogwriterCoordinator"]
+        }
+      ],
+      "vars": {
+        "LOG_LEVEL": "info",
+        "GITHUB_AUTH_MODE": "pat",
+        "BLOG_REPO_OWNER": "tkgstrator",
+        // Staging MUST target a separate sandbox repository: pointing it at production's `erudite-blog-contents`
+        // would make two independent Durable Object queues race on the same draft PRs (single-active-writer).
+        "BLOG_REPO_NAME": "erudite-blog-contents-staging",
+        "BLOG_BASE_BRANCH": "master",
+        "BLOG_TIMEZONE": "Asia/Tokyo",
+        "BLOG_DEFAULT_AUTHORS": "tkgstrator",
+        "ALLOWED_REPOS": "tkgstrator/*,qtmleap/*",
+        "ALLOW_ALL_PUBLIC_REPOS": "false",
+        "ALLOW_PRIVATE_REPOS": "true",
+        "TARGET_BRANCH_MODE": "default",
+        "FREEZE_WHEN_READY_FOR_REVIEW": "true",
+        "LLM_PROVIDER": "openai",
+        "LLM_MODEL": "gpt-6.3-astra",
+        "LLM_SUPPORTS_STRUCTURED_OUTPUTS": "true",
+        "LLM_TIMEOUT_MS": "90000",
+        "GITHUB_TIMEOUT_MS": "20000",
+        "JOB_LEASE_MS": "120000"
+      }
+    },
+    "production": {
+      "name": "blogwriter",
+      "observability": {
+        "enabled": true
+      },
+      "assets": {
+        "directory": "./dist/web",
+        "binding": "ASSETS",
+        "not_found_handling": "single-page-application",
+        "run_worker_first": [
+          "/webhooks",
+          "/webhooks/*",
+          "/api",
+          "/api/*",
+          "/healthz"
+        ]
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "BLOGWRITER_COORDINATOR",
+            "class_name": "BlogwriterCoordinator"
+          }
+        ]
+      },
+      "migrations": [
+        {
+          "tag": "v1",
+          "new_sqlite_classes": ["BlogwriterCoordinator"]
+        }
+      ],
+      "vars": {
+        "LOG_LEVEL": "info",
+        "GITHUB_AUTH_MODE": "pat",
+        "BLOG_REPO_OWNER": "tkgstrator",
+        "BLOG_REPO_NAME": "erudite-blog-contents",
+        "BLOG_BASE_BRANCH": "master",
+        "BLOG_TIMEZONE": "Asia/Tokyo",
+        "BLOG_DEFAULT_AUTHORS": "tkgstrator",
+        "ALLOWED_REPOS": "tkgstrator/*,qtmleap/*",
+        "ALLOW_ALL_PUBLIC_REPOS": "false",
+        "ALLOW_PRIVATE_REPOS": "true",
+        "TARGET_BRANCH_MODE": "default",
+        "FREEZE_WHEN_READY_FOR_REVIEW": "true",
+        "LLM_PROVIDER": "openai",
+        "LLM_MODEL": "gpt-6.3-astra",
+        "LLM_SUPPORTS_STRUCTURED_OUTPUTS": "true",
+        "LLM_TIMEOUT_MS": "90000",
+        "GITHUB_TIMEOUT_MS": "20000",
+        "JOB_LEASE_MS": "120000"
+      }
+    }
+  }
+}

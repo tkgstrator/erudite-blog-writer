@@ -1,0 +1,19 @@
+language js
+
+or {
+  `import $_ from $src`,
+  `import type $_ from $src`,
+  `import $src`,
+  `import($src)`,
+  `export { $_ } from $src`,
+  `export type { $_ } from $src`,
+  `export * from $src`,
+  `export * as $_ from $src`
+} where {
+  $src <: r"^['\"](?:\./|\.\./|@[^'\"]+/)(?:[^'\"]+)\.(?:js|jsx|mjs|cjs)['\"]$",
+  register_diagnostic(
+    span = $src,
+    message = "Avoid `.js` extension in TypeScript imports; use extensionless module specifiers.",
+    severity = "warn"
+  )
+}

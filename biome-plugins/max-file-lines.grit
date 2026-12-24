@@ -1,0 +1,10 @@
+language js
+
+file($body) where {
+  $body <: r"(?s)(?:[^\n]*\n){400}.*",
+  register_diagnostic(
+    span = $body,
+    message = "File exceeds 400 lines; consider splitting into smaller modules.",
+    severity = "warn"
+  )
+}

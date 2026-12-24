@@ -1,0 +1,133 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+  "extends": ["./biome-plugins/preset.json"],
+  "plugins": [
+    "./biome-plugins/max-file-lines.grit",
+    "./biome-plugins/no-bare-z-string.grit",
+    "./biome-plugins/no-js-import-extension.grit",
+    "./biome-plugins/no-let.grit",
+    "./biome-plugins/no-new-date.grit",
+    "./biome-plugins/no-nullish-coalescing.grit",
+    "./biome-plugins/no-or-fallback.grit",
+    "./biome-plugins/no-relative-import.grit",
+    "./biome-plugins/no-tri-state-z-array.grit",
+    "./biome-plugins/no-tri-state-z-boolean.grit",
+    "./biome-plugins/no-type-assertion.grit",
+    "./biome-plugins/no-while-loop.grit",
+    "./biome-plugins/prefer-z-nonempty.grit",
+    "./biome-plugins/prefer-z-safe-parse.grit",
+    "./biome-plugins/prefer-z-url.grit",
+    "./biome-plugins/prefer-z-uuid.grit"
+  ],
+  "assist": { "actions": { "source": { "organizeImports": "on" } } },
+  "files": {
+    "includes": [
+      "**",
+      "!**/node_modules",
+      "!**/dist",
+      "!**/biome-plugins",
+      "!**/data",
+      "!**/assets",
+      "!**/docs",
+      "!**/.wrangler"
+    ]
+  },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended"
+    }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "src/api/**",
+        "src/article/**",
+        "src/cloudflare/**",
+        "src/commits/**",
+        "src/github/**",
+        "src/http/**",
+        "src/llm/**",
+        "src/pipeline/**",
+        "src/replay/**",
+        "src/security/**",
+        "src/settings/**",
+        "src/webhook/**",
+        "src/worker-entry.ts",
+        "src/config-core.ts",
+        "src/config-llm.ts",
+        "src/clock.ts",
+        "src/errors.ts",
+        "src/logger.ts",
+        "src/types.ts",
+        "src/db/**",
+        "!src/db/bun-driver.ts",
+        "!src/db/schema.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "bun:sqlite": "Workers-portable modules must not import bun:sqlite. Use the portable SQL driver port in @/db/driver instead.",
+                  "node:fs": "Workers-portable modules must not import node:fs (unavailable in Cloudflare Workers). Inject I/O through a portable port instead.",
+                  "node:path": "Workers-portable modules must not import node:path (unavailable in Cloudflare Workers). Use URL/string helpers or an injected port instead.",
+                  "@/config": "Workers-portable modules must not import the Bun/Node-only @/config. Use the portable @/config-core instead.",
+                  "@/db/schema": "Workers-portable modules must not import @/db/schema (Bun-only bootstrap). Use the portable @/db/driver port instead.",
+                  "@/db/bun-driver": "Workers-portable modules must not import @/db/bun-driver (bun:sqlite). Depend on the portable @/db/driver port instead."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/**",
+        "!src/logger.ts",
+        "!src/cli.ts",
+        "!src/cloudflare/coordinator.ts"
+      ],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noConsole": "error"
+          }
+        }
+      }
+    }
+  ],
+  "formatter": {
+    "enabled": true,
+    "formatWithErrors": false,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineEnding": "lf",
+    "lineWidth": 80
+  },
+  "javascript": {
+    "formatter": {
+      "enabled": true,
+      "arrowParentheses": "always",
+      "bracketSameLine": false,
+      "bracketSpacing": true,
+      "jsxQuoteStyle": "single",
+      "quoteStyle": "single",
+      "quoteProperties": "asNeeded",
+      "semicolons": "asNeeded",
+      "indentStyle": "space",
+      "indentWidth": 2,
+      "lineWidth": 120,
+      "trailingCommas": "none"
+    }
+  },
+  "json": { "formatter": { "trailingCommas": "none" } }
+}

@@ -1,0 +1,287 @@
+# blogwriter CI (from integration.ts-bun template)
+#
+# Stack:   Bun + Hono service shipped as a Docker image
+# Secrets: none required
+# Docker smoke build (auto when a Dockerfile exists).
+# Self-hosted (4 GB RAM) runners: swap `runs-on` to `[self-hosted, ubuntu-latest, docker]` and keep the
+# NODE_OPTIONS heap cap below.
+# CI gates (all 5 are mandatory in every integration.yaml): 1) linter  2) formatter check  3) max file length
+# (400 lines)  4) tests  5) commitlint. Biome and the length gate cover src/, tests/ and web/src/.
+# Extra jobs: tri-target typecheck (Bun / Workers / Web), Web UI + Worker bundle purity, Docker smoke build.
+name: Integration
+
+on:
+  pull_request:
+  push:
+    branches:
+      - develop
+      - master
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_OPTIONS: --max-old-space-size=3072
+
+jobs:
+  commitlint:
+    name: Commit Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event_name != 'workflow_dispatch'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      # Gate 5/5 — commit message lint. Installed outside the repo so it never touches the repo's
+      # package.json / lockfile and never needs auth for private `@qtmleap/*` packages (no 401 on `bun add`).
+      # Config precedence: the repo's own commitlint config (e.g. `.commitlintrc.yaml`) when present, else the
+      # canonical qtmleap rules (12 types, 128-char header — see `commitlintrc.template.yaml`).
+      # `NODE_PATH` lets `extends: ['@commitlint/config-conventional']` resolve from the isolated install
+      # even when the config file lives in the repo.
+      - name: Install commitlint (isolated)
+        run: |
+          CL_DIR="$RUNNER_TEMP/commitlint"
+          mkdir -p "$CL_DIR"
+          bun add --cwd "$CL_DIR" @commitlint/cli @commitlint/config-conventional conventional-changelog-conventionalcommits
+          echo "NODE_PATH=$CL_DIR/node_modules" >> "$GITHUB_ENV"
+          CONFIG=""
+          for f in .commitlintrc.yaml .commitlintrc.yml .commitlintrc.json .commitlintrc commitlint.config.mjs commitlint.config.cjs commitlint.config.js commitlint.config.mts commitlint.config.ts; do
+            if [ -f "$f" ]; then CONFIG="$f"; break; fi
+          done
+          if [ -n "$CONFIG" ]; then
+            echo "Using repository commitlint config: $CONFIG"
+            cp "$CONFIG" "$CL_DIR/$CONFIG"
+            echo "COMMITLINT_CONFIG=$CL_DIR/$CONFIG" >> "$GITHUB_ENV"
+          else
+            echo "No repository commitlint config; using qtmleap canonical rules."
+            cat > "$CL_DIR/commitlint.config.mjs" <<'EOF'
+          export default {
+            extends: ['@commitlint/config-conventional'],
+            rules: {
+              'header-max-length': [2, 'always', 128],
+              'type-enum': [
+                2,
+                'always',
+                ['build', 'ui', 'ci', 'docs', 'feat', 'fix', 'perf', 'refactor', 'revert', 'format', 'test', 'chore'],
+              ],
+            },
+          };
+          EOF
+            echo "COMMITLINT_CONFIG=$CL_DIR/commitlint.config.mjs" >> "$GITHUB_ENV"
+          fi
+
+      - name: Validate PR commits
+        if: github.event_name == 'pull_request'
+        run: |
+          bun "$RUNNER_TEMP/commitlint/node_modules/.bin/commitlint" \
+            --config "$COMMITLINT_CONFIG" \
+            --cwd "$GITHUB_WORKSPACE" \
+            --from "${{ github.event.pull_request.base.sha }}" \
+            --to "${{ github.event.pull_request.head.sha }}" \
+            --verbose
+
+      - name: Validate last commit
+        if: github.event_name != 'pull_request'
+        run: |
+          bun "$RUNNER_TEMP/commitlint/node_modules/.bin/commitlint" \
+            --config "$COMMITLINT_CONFIG" \
+            --cwd "$GITHUB_WORKSPACE" \
+            --last \
+            --verbose
+
+  check:
+    name: Biome
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # `qtmleap/biome-plugins` submodule (`max-file-lines.grit` + `preset.json`): no-op when a repo has no
+          # submodules; private submodules also need a token with contents:read on qtmleap/biome-plugins.
+          submodules: recursive
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Biome check
+        run: bunx --bun biome check --reporter=github .
+
+      # Gate 3/5 — max file length. Scans tracked files only (`git ls-files`), so build output, dependency
+      # directories and untracked files are never counted. Raise/lower `MAX_LINES` or extend `EXCLUDE_REGEX` per repo.
+      # Pair with the `qtmleap/biome-plugins` submodule (`max-file-lines.grit` + `preset.json`) so Biome enforces the same
+      # limit locally / in the editor (checkout with `submodules: recursive`).
+      - name: Check max file length (400 lines)
+        env:
+          MAX_LINES: "400"
+          EXCLUDE_REGEX: '(^|/)(generated|vendor|node_modules|biome-plugins|dist|build|coverage|\.wrangler|\.build|target)/|\.generated\.|\.pb\.|\.d\.ts$|\.min\.js$'
+        run: |
+          set -euo pipefail
+          FAILED=0
+          while IFS= read -r -d '' file; do
+            if [[ "$file" =~ $EXCLUDE_REGEX ]]; then continue; fi
+            [ -f "$file" ] || continue
+            lines=$(wc -l < "$file" | tr -d '[:space:]')
+            if [ "$lines" -gt "$MAX_LINES" ]; then
+              echo "::error file=${file}::File has ${lines} lines (limit: ${MAX_LINES}); split into smaller modules."
+              FAILED=1
+            fi
+          done < <(git ls-files -z -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs')
+          exit "$FAILED"
+
+  typecheck:
+    name: Typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # Bun (src + tests), Cloudflare Workers (tsconfig.worker.json) and the React SPA (web/tsconfig.json).
+      - name: Typecheck
+        run: bun run typecheck:all
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Test
+        run: |
+          if jq -e '.scripts.test' package.json >/dev/null; then
+            bun run test
+          else
+            bun test
+          fi
+
+  worker-and-web:
+    name: Web UI & Worker bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build Web UI
+        run: |
+          set -o pipefail
+          bun run build:web 2>&1 | tee "$RUNNER_TEMP/build-web.log"
+
+      - name: Check for unresolved CSS url() references
+        run: |
+          if grep -n "didn't resolve at build time" "$RUNNER_TEMP/build-web.log"; then
+            echo "::error::Vite reported unresolved CSS url() references (see above)."
+            exit 1
+          fi
+
+      # Same as `bun run build:worker` but pinned to the production environment config (no network / auth needed).
+      - name: Build Worker bundle (dry run)
+        run: bunx wrangler deploy --dry-run --env production --outdir dist/worker
+
+      # Inspect real import/require specifiers (not bare strings) so Bun / Node-FS APIs never leak into the Worker.
+      - name: Check Worker bundle purity
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t FILES < <(find dist/worker -type f \( -name '*.js' -o -name '*.mjs' \) -print0)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "::error::No JavaScript output found in dist/worker"
+            exit 1
+          fi
+          FORBIDDEN='bun:sqlite|node:fs|node:path'
+          if grep -nE "(from|import)[[:space:]]*[\"'](${FORBIDDEN})[\"']|import[[:space:]]*\([[:space:]]*[\"'](${FORBIDDEN})[\"']|require[[:space:]]*\([[:space:]]*[\"'](${FORBIDDEN})[\"']|Bun\.serve" "${FILES[@]}"; then
+            echo "::error::Worker bundle imports Bun / Node FS modules (see matches above)"
+            exit 1
+          fi
+          echo "Worker bundle is free of bun:sqlite / node:fs / node:path imports (${#FILES[@]} file(s) checked)."
+
+  docker-smoke:
+    name: Docker smoke build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # `hashFiles()` is unavailable in job-level `if:`, so every step is gated individually.
+      - name: Skip notice
+        if: hashFiles('Dockerfile') == ''
+        run: echo "::notice::No Dockerfile — skipping Docker smoke build."
+
+      - name: Setup Docker Buildx
+        if: hashFiles('Dockerfile') != ''
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build image (no push)
+        if: hashFiles('Dockerfile') != ''
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: .
+          push: false
+          load: true
+          tags: ci-smoke:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Inspect image
+        if: hashFiles('Dockerfile') != ''
+        run: docker image inspect "ci-smoke:${{ github.sha }}" --format 'size={{.Size}} arch={{.Architecture}}'

@@ -1,0 +1,29 @@
+# Template: canonical qtmleap commitlint config  ->  .commitlintrc.yaml (repo root)
+#
+# Gate 5/5 of every integration.yaml (see README.md). When a repo has no commitlint config of its own, the
+# `commitlint` job generates an equivalent fallback; commit this file to make the rules explicit / editable.
+# CI installs @commitlint/cli, @commitlint/config-conventional and conventional-changelog-conventionalcommits in
+# `$RUNNER_TEMP/commitlint` and sets NODE_PATH so `extends` resolves without touching the repo's lockfile.
+---
+extends:
+  - "@commitlint/config-conventional"
+rules:
+  header-max-length:
+    - 2
+    - always
+    - 128
+  type-enum:
+    - 2
+    - always
+    - - build
+      - ui
+      - ci
+      - docs
+      - feat
+      - fix
+      - perf
+      - refactor
+      - revert
+      - format
+      - test
+      - chore

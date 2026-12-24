@@ -1,0 +1,25 @@
+node_modules/
+dist/
+.wrangler/
+coverage/
+
+# Environment (keep the example only)
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+
+# Runtime data (SQLite queue/state)
+data/
+*.db
+*.db-wal
+*.db-shm
+
+.DS_Store
+
+# GitHub App private keys and secret material
+secrets/
+*.pem
+*.key

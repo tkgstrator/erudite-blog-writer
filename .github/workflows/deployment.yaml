@@ -1,0 +1,288 @@
+# blogwriter deployment: multi-arch GHCR image + optional Compose deploy, OR Cloudflare Workers.
+#
+# SINGLE-ACTIVE-WRITER INVARIANT: exactly ONE runtime (Docker/Bun OR Cloudflare Workers) may be active against
+# a given (BLOG_REPO_OWNER, BLOG_REPO_NAME). Each runtime owns an independent SQLite database; running both would
+# race on draft PR reservations and duplicate articles. Hence `target` is `docker` XOR `workers` (never both),
+# push/tag deploys fail fast when BOTH vars.DEPLOY_COMPOSE_DIR and vars.DEPLOY_WORKERS=true are set, and manual
+# dispatches fail fast when the OTHER runtime's auto-deploy var is active (workers vs DEPLOY_COMPOSE_DIR, docker vs
+# DEPLOY_WORKERS=true). Workers `staging` targets the separate sandbox repo set in wrangler.jsonc.
+#
+# Triggers:
+#   workflow_dispatch  pick `target` (docker | workers) and `environment` (staging | production).
+#   push / tag         docker (default) unless vars.DEPLOY_WORKERS == 'true' (then Workers production, and only
+#                      when vars.DEPLOY_COMPOSE_DIR is empty).
+# Docker:  GHCR image (default branch -> `latest`, `sha-<short>`; `vX.Y.Z` -> `X.Y.Z`, `X.Y`, `sha-<short>`),
+#          built-in GITHUB_TOKEN with packages:write. Optional Compose deploy: set vars.DEPLOY_COMPOSE_DIR
+#          (absolute path of the compose project on the self-hosted Docker host).
+# Workers: environment secrets CLOUDFLARE_API_TOKEN (Workers Scripts:Edit) and CLOUDFLARE_ACCOUNT_ID; runtime
+#          secrets (GITHUB_WEBHOOK_SECRET, LLM_API_KEY, ADMIN_API_TOKEN, ...) are set once via `wrangler secret`
+#          and preserved with `--keep-vars`.
+name: Deployment
+
+on:
+  push:
+    branches:
+      - master
+      - main
+    tags:
+      - "v*"
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".vscode/**"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Runtime to deploy (single active writer - never both)
+        required: true
+        default: docker
+        type: choice
+        options:
+          - docker
+          - workers
+      environment:
+        description: Target environment
+        required: true
+        default: production
+        type: choice
+        options:
+          - staging
+          - production
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  WRANGLER_SEND_METRICS: "false"
+
+jobs:
+  validate-target:
+    name: Validate single active writer
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Reject enabling Docker and Workers deploys together
+        env:
+          DEPLOY_COMPOSE_DIR: ${{ vars.DEPLOY_COMPOSE_DIR }}
+          DEPLOY_WORKERS: ${{ vars.DEPLOY_WORKERS }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ -n "$DEPLOY_COMPOSE_DIR" ] && [ "$DEPLOY_WORKERS" = "true" ]; then
+            echo "::error::vars.DEPLOY_COMPOSE_DIR and vars.DEPLOY_WORKERS=true are both set. Only one runtime may write to the blog repository; unset one of them."
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$TARGET" = "workers" ] && [ -n "$DEPLOY_COMPOSE_DIR" ]; then
+              echo "::error::Docker Compose auto-deploy is active for this repository (vars.DEPLOY_COMPOSE_DIR is set). Clear vars.DEPLOY_COMPOSE_DIR (and stop the Compose service) before switching to Workers."
+              exit 1
+            fi
+            if [ "$TARGET" = "docker" ] && [ "$DEPLOY_WORKERS" = "true" ]; then
+              echo "::error::Workers auto-deploy is active for this repository (vars.DEPLOY_WORKERS=true). Set vars.DEPLOY_WORKERS to false/empty (and retire the Worker) before switching to Docker."
+              exit 1
+            fi
+          fi
+
+  image:
+    name: Build & push image
+    needs: validate-target
+    # Docker on manual `target=docker`, or on push/tag unless the Workers runtime owns this repository.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.target == 'docker') ||
+      (github.event_name == 'push' && vars.DEPLOY_WORKERS != 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Resolve image name (lowercase)
+        id: image
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Check package.json version
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION=$(jq -r '.version // empty' package.json)
+          if [ -z "$VERSION" ]; then
+            echo "::error::package.json has no \"version\" field"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [[ "$GITHUB_REF_NAME" == v* ]]; then
+            if [ "${GITHUB_REF_NAME#v}" != "$VERSION" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $VERSION"
+              exit 1
+            fi
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Setup QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.image.outputs.image }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,format=short
+          labels: |
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+
+      - name: Build & push (linux/amd64, linux/arm64)
+        id: build
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            APP_VERSION=${{ steps.version.outputs.version }}
+            GIT_SHA=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Inspect manifest & summary
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect "${IMAGE}@${DIGEST}"
+          {
+            echo "### Published ${IMAGE}"
+            echo ""
+            echo "- Digest: \`${DIGEST}\`"
+            echo "- Version: \`${{ steps.version.outputs.version }}\`"
+            echo "- Tags:"
+            printf '%s\n' "$TAGS" | sed 's/^/  - `/; s/$/`/'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-compose:
+    name: Deploy (Docker Compose)
+    needs: image
+    if: >-
+      vars.DEPLOY_COMPOSE_DIR != '' &&
+      (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || github.ref_name == github.event.repository.default_branch)
+    runs-on: [self-hosted, ubuntu-latest, docker]
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'production' }}
+    timeout-minutes: 15
+    concurrency:
+      group: deploy-compose-${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'production' }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: read
+    env:
+      DEPLOY_COMPOSE_DIR: ${{ vars.DEPLOY_COMPOSE_DIR }}
+      IMAGE: ${{ needs.image.outputs.image }}
+      DIGEST: ${{ needs.image.outputs.digest }}
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The compose file should reference `image: ${IMAGE_REF}` so the exact pushed digest is deployed.
+      - name: Pull & restart
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_COMPOSE_DIR"
+          export IMAGE_REF="${IMAGE}@${DIGEST}"
+          docker compose pull
+          docker compose up -d --remove-orphans --wait
+          docker image prune -f --filter "until=168h"
+          docker compose ps
+
+  deploy-workers:
+    name: Deploy (Cloudflare Workers)
+    needs: validate-target
+    # Workers on manual `target=workers`, or on push/tag when Workers is the enabled runtime (and Compose is not).
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.target == 'workers') ||
+      (github.event_name == 'push' && vars.DEPLOY_WORKERS == 'true' && vars.DEPLOY_COMPOSE_DIR == '' &&
+       (github.ref_type == 'tag' || github.ref_name == github.event.repository.default_branch))
+    runs-on: ubuntu-latest
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'production' }}
+    timeout-minutes: 20
+    concurrency:
+      group: deploy-workers-${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'production' }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      ENVIRONMENT: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'production' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Require Cloudflare credentials
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Secret ${name} is not configured for environment ${ENVIRONMENT}"
+              exit 1
+            fi
+          done
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build Web UI
+        env:
+          NODE_ENV: production
+        run: bun run build:web
+
+      - name: Deploy to Cloudflare Workers
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          packageManager: bun
+          command: deploy --env ${{ env.ENVIRONMENT }} --keep-vars
