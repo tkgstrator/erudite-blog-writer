@@ -116,9 +116,17 @@ export function createCoordinatorRuntime(
     alarmRunning: boolean
     rearmRequested: boolean
     blogRepoId: number | undefined
+    blogRepoPrivate: boolean | undefined
     warming: boolean
     lastPruneAtMs: number
-  } = { alarmRunning: false, rearmRequested: false, blogRepoId: undefined, warming: false, lastPruneAtMs: 0 }
+  } = {
+    alarmRunning: false,
+    rearmRequested: false,
+    blogRepoId: undefined,
+    blogRepoPrivate: undefined,
+    warming: false,
+    lastPruneAtMs: 0
+  }
 
   /** Fire-and-log alarm write (initiated synchronously; the DO output gate makes it atomic with prior writes). */
   const armAt = (atMs: number): void => {
@@ -159,6 +167,7 @@ export function createCoordinatorRuntime(
       .getRepository(config.blog.owner, config.blog.repo, 'blog', { bypassCache: true })
       .then((info) => {
         state.blogRepoId = info.id
+        state.blogRepoPrivate = info.private
       })
       .catch((error: unknown) => logger.warn('blog repository warmup failed; retrying on next request', { error }))
       .finally(() => {
@@ -175,6 +184,7 @@ export function createCoordinatorRuntime(
     runtime: 'cloudflare-workers',
     githubClient: baseClient,
     getBlogRepoId: () => state.blogRepoId,
+    getBlogRepoPrivate: () => state.blogRepoPrivate,
     onJobEnqueued: requestWake,
     onDuplicateDelivery: requestWake,
     modelCatalog

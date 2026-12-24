@@ -28,6 +28,7 @@ export interface ApiHarness {
 export interface ApiHarnessOptions {
   readonly env?: Record<string, string>
   readonly blogRepoId?: number
+  readonly blogRepoPrivate?: boolean
   /** Replaces the GitHub client built from the fake (e.g. to add the commit API). */
   readonly githubClient?: (h: PipelineHarness) => GitHubClient
   readonly polishDraft?: typeof polishDraftMarkdown
@@ -46,6 +47,7 @@ export function createApiHarness(options: ApiHarnessOptions = {}): ApiHarness {
     runtime: 'docker',
     githubClient: options.githubClient === undefined ? h.gh.client() : options.githubClient(h),
     blogRepoId: options.blogRepoId,
+    getBlogRepoPrivate: () => options.blogRepoPrivate,
     polishDraft: options.polishDraft,
     modelCatalog: options.modelCatalog,
     pingLlm: options.pingLlm,

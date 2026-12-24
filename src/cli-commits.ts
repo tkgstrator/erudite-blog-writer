@@ -6,7 +6,9 @@ import { OWNER_PATTERN, type OwnerScanResponse, syncOwnerCommits } from '@/commi
 import { MAX_DIGEST_COMMITS } from '@/db/store'
 import { GitHubNotFoundError } from '@/github/github-errors'
 import { hasCommitApi } from '@/pipeline/context'
+import { checkLiveSource } from '@/pipeline/source-check'
 import { redactSecrets } from '@/security/redact'
+import { resolveEffectiveRepoPolicy } from '@/settings/repo-policy'
 import type { RepoCommitRecord, RepoCommitSyncRecord } from '@/types'
 import { evaluateRepositoryPolicy } from '@/webhook/payload'
 
@@ -33,13 +35,14 @@ const redactCommit = (c: RepoCommitRecord): RepoCommitRecord => ({
 const commitLine = (c: RepoCommitRecord): string =>
   `  ${c.sha.slice(0, 7)} ${formatIsoUtc(c.committedAtMs)} [${c.status}] ${c.messageHeadline}`
 
-/** Cached repository (by `owner/repo`, case-insensitive) that the policy still allows (visibility assumed public). */
+/** Cached repository (by `owner/repo`, case-insensitive) that the policy still allows (visibility assumed public; generate re-checks live). */
 const cachedRepo = (rt: CliRuntime, fullName: string): RepoCommitSyncRecord => {
   const [latest] = rt.store.findRepoCommitSyncsByName(fullName)
   if (latest === undefined) throw new CommitsCliError(`${fullName} has not been scanned yet; run 'commits scan' first`)
   const blog = `${rt.config.blog.owner}/${rt.config.blog.repo}`
   const name = latest.sourceRepoFullName
-  const reason = evaluateRepositoryPolicy(rt.config.policy, name, false, blog, undefined, latest.sourceRepoId)
+  const policy = resolveEffectiveRepoPolicy(rt.config, rt.store)
+  const reason = evaluateRepositoryPolicy(policy, name, false, blog, undefined, latest.sourceRepoId)
   if (reason !== null) throw new CommitsCliError(`${name} is rejected by repository policy (${reason})`)
   return latest
 }
@@ -146,13 +149,16 @@ const selectShas = (deps: CliDeps, rt: CliRuntime, repoId: number, options: Opti
   return unwritten.map((commit) => commit.sha)
 }
 
-const runGenerate = (deps: CliDeps, rt: CliRuntime, repo: string, options: Options): number => {
+const runGenerate = async (deps: CliDeps, rt: CliRuntime, repo: string, options: Options): Promise<number> => {
   const note = options.note
   if (note !== undefined && redactSecrets(note) !== note) {
     throw new CommitsCliError('--note contains a secret-like token; remove it first')
   }
   const sync = cachedRepo(rt, repo)
   const shas = selectShas(deps, rt, sync.sourceRepoId, options)
+  // Fresh identity + visibility; unavailable metadata throws, so nothing is queued on a guess.
+  const verdict = await checkLiveSource(rt, { repoId: sync.sourceRepoId, fullName: sync.sourceRepoFullName })
+  if (!verdict.ok) throw new CommitsCliError(`digest not queued: ${verdict.message}`)
   const newest = rt.store.getRepoCommitsByShas(sync.sourceRepoId, shas).at(-1)
   const result = rt.store.enqueueCommitDigestJob({
     sourceRepoId: sync.sourceRepoId,
@@ -184,7 +190,7 @@ export async function runCommits(
   try {
     if (sub === 'scan') return await runScan(deps, rt, repo, options)
     if (sub === 'list') return runList(deps, rt, repo, options)
-    return runGenerate(deps, rt, repo, options)
+    return await runGenerate(deps, rt, repo, options)
   } catch (error) {
     if (!(error instanceof CommitsCliError)) throw error
     deps.err(`error: ${error.message}`)

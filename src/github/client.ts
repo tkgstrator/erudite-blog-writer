@@ -9,6 +9,7 @@ import {
   type CompareOptions,
   type GetRepositoryOptions,
   type GitHubClientWithCommits,
+  type GitHubDiscoveryApi,
   type GitHubRepoCommitItem,
   type ListRepoCommitsParams,
   type ListRepoCommitsResult,
@@ -16,6 +17,7 @@ import {
 } from '@/github/client-types'
 import { createCommitOnBranchGraphql } from '@/github/commit-graphql'
 import { getFileContentAtOid, listDirectoryFiles } from '@/github/contents'
+import { createGitHubDiscovery } from '@/github/discovery'
 import { encodePathSegments, type FetchFn, GITHUB_API_BASE_URL, parseWith } from '@/github/http'
 import { listOwnerRepositories } from '@/github/owner-repos'
 import {
@@ -80,22 +82,21 @@ const repoPath = (owner: string, repo: string, ...rest: readonly (string | numbe
 
 export function createGitHubClient(
   auth: GitHubAuthProvider,
-  /** `policy.allowPrivateRepos` (absent = `false`) enables the authenticated `/user/repos` owner listing. */
-  config: Pick<AppConfig, 'github' | 'blog'> & { readonly policy?: Pick<AppConfig['policy'], 'allowPrivateRepos'> },
+  config: Pick<AppConfig, 'github' | 'blog'>,
   clock: Clock,
   logger?: Logger,
   fetchImpl: FetchFn = globalThis.fetch,
   options: GitHubClientOptions = {}
-): GitHubClientWithCommits {
-  const transport = createGitHubTransport({
-    auth,
+): GitHubClientWithCommits & GitHubDiscoveryApi {
+  const transportDeps = {
     clock,
     fetchImpl,
     timeoutMs: config.github.timeoutMs,
     baseUrl: options.baseUrl === undefined ? GITHUB_API_BASE_URL : options.baseUrl,
     logger,
     signal: options.signal
-  })
+  }
+  const transport = createGitHubTransport({ ...transportDeps, auth })
   const blog = { owner: config.blog.owner, repo: config.blog.repo }
   const scopeOf = (owner: string, repo: string): GitHubScope =>
     owner.toLowerCase() === blog.owner.toLowerCase() && repo.toLowerCase() === blog.repo.toLowerCase()
@@ -108,7 +109,7 @@ export function createGitHubClient(
     scope?: GitHubScope
   ) => ({ ...rest, owner, repo, scope: scope === undefined ? scopeOf(owner, repo) : scope }) satisfies GitHubRequest
   const repoInfoCache = new Map<string, Promise<GitHubRepoInfo>>()
-  const allowPrivateRepos = config.policy?.allowPrivateRepos === true
+  const discovery = createGitHubDiscovery({ auth, transport, transportDeps, credential: blog })
 
   const getRepository = (
     owner: string,
@@ -246,7 +247,13 @@ export function createGitHubClient(
     listRepoCommits: (owner, repo, params) => listRepoCommits(owner, repo, params),
 
     listOwnerRepositories: (owner, listOptions) =>
-      listOwnerRepositories({ transport, credential: blog, allowPrivateRepos }, owner, listOptions),
+      listOwnerRepositories(
+        { transport, credential: blog, listInstalled: discovery.listInstalledRepositories },
+        owner,
+        listOptions
+      ),
+    discoverAccessibleOwners: discovery.discoverAccessibleOwners,
+    discoverOwnerRepositories: discovery.discoverOwnerRepositories,
 
     getCommitDetail: async (owner, repo, sha, signal) => {
       assertOid(sha, 'sha')

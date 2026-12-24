@@ -5,19 +5,38 @@ import { openDatabase } from '@/db/schema'
 import { BlogwriterStore } from '@/db/store'
 import { createGitHubAuthProvider } from '@/github/auth'
 import { createGitHubClient, type GitHubClient } from '@/github/client'
-import { createArticleGenerator } from '@/llm/generator'
+import type { GitHubRepoInfo } from '@/github/schemas'
 import { createModelCatalog } from '@/llm/models'
-import { createLlmModel } from '@/llm/provider'
 import { createLogger, type Logger } from '@/logger'
 import { processJob } from '@/pipeline/process-job'
 import { startServer } from '@/server'
+import { allowsAnyPrivateRepo, type EffectiveRepoPolicy, resolveEffectiveRepoPolicy } from '@/settings/repo-policy'
 import { createWorkerLoop } from '@/worker/loop'
 
+/** The warning below is advisory: an unreadable policy must not stop the process (enforcement still fails closed). */
+const readPolicyForWarning = (
+  config: AppConfig,
+  store: BlogwriterStore,
+  logger: Logger
+): EffectiveRepoPolicy | null => {
+  try {
+    return resolveEffectiveRepoPolicy(config, store, logger)
+  } catch (error) {
+    logger.warn('could not read the repository policy at startup', { error })
+    return null
+  }
+}
+
 /**
- * Resolves the blog repo id for the webhook self-loop guard (fresh, authenticated read) and warns when
- * `ALLOW_PRIVATE_REPOS=true` while the blog repository is (or cannot be confirmed not to be) public.
+ * Resolves the blog repo (id for the webhook self-loop guard, visibility for the policy UI; fresh, authenticated
+ * read) and warns when private sources are allowed while the blog repository is (or may be) public.
  */
-async function inspectBlogRepo(config: AppConfig, client: GitHubClient, logger: Logger): Promise<number | undefined> {
+async function inspectBlogRepo(
+  config: AppConfig,
+  store: BlogwriterStore,
+  client: GitHubClient,
+  logger: Logger
+): Promise<GitHubRepoInfo | null> {
   const blogRepo = `${config.blog.owner}/${config.blog.repo}`
   const info = await client.getRepository(config.blog.owner, config.blog.repo, 'blog', { bypassCache: true }).then(
     (repo) => repo,
@@ -26,13 +45,14 @@ async function inspectBlogRepo(config: AppConfig, client: GitHubClient, logger: 
       return null
     }
   )
-  if (config.policy.allowPrivateRepos && (info === null || !info.private)) {
+  const policy = readPolicyForWarning(config, store, logger)
+  if (policy !== null && allowsAnyPrivateRepo(policy) && (info === null || !info.private)) {
     logger.warn(
-      'ALLOW_PRIVATE_REPOS=true while the blog repository is (or may be) public: articles generated from private repositories will be published openly once merged. Review drafts carefully.',
-      { blogRepo }
+      'private source repositories are allowed while the blog repository is (or may be) public: articles generated from private repositories will be published openly once merged. Review drafts carefully.',
+      { blogRepo, policySource: policy.source }
     )
   }
-  return info === null ? undefined : info.id
+  return info
 }
 
 async function main(): Promise<void> {
@@ -43,21 +63,12 @@ async function main(): Promise<void> {
   const store = new BlogwriterStore(db)
   const auth = createGitHubAuthProvider(config, clock)
   const client = createGitHubClient(auth, config, clock, logger)
-  const state: { blogRepoId: number | undefined } = { blogRepoId: undefined }
   // Agent/LLM settings are resolved per job, so overrides saved through the admin API apply to the next job.
-  const deps = {
-    config,
-    store,
-    client,
-    clock,
-    logger,
-    createGenerator: (llm: AppConfig['llm'], stylePrompt: string | undefined) =>
-      createArticleGenerator(createLlmModel(llm), llm, stylePrompt)
-  }
+  const deps = { config, store, client, clock, logger }
   // Non-blocking live model discovery (env credentials only); failures are logged, never fatal.
   const modelCatalog = createModelCatalog({ config, clock, logger: logger.child({ component: 'models' }) })
   modelCatalog.warm()
-  state.blogRepoId = await inspectBlogRepo(config, client, logger)
+  const blogRepo = await inspectBlogRepo(config, store, client, logger)
 
   const worker = createWorkerLoop({
     store,
@@ -75,7 +86,8 @@ async function main(): Promise<void> {
     clock,
     logger: logger.child({ component: 'http' }),
     githubClient: client,
-    getBlogRepoId: () => state.blogRepoId,
+    getBlogRepoId: () => blogRepo?.id,
+    getBlogRepoPrivate: () => blogRepo?.private,
     staticWebDir: resolve(process.cwd(), 'dist/web'),
     onJobEnqueued: () => worker.notify(),
     isShuttingDown: () => shutdown.requested,

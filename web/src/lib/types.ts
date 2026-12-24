@@ -14,6 +14,7 @@ export type AgentHarness = 'claude-code' | 'codex' | 'antigravity' | 'custom'
 export type JobKind = 'pr' | 'commit_digest'
 
 export type * from '@web/lib/commit-types'
+export type * from '@web/lib/policy-types'
 
 export const LIFECYCLE_STATES: readonly LifecycleState[] = ['reserving', 'active', 'frozen', 'completed', 'abandoned']
 export const JOB_STATUSES: readonly JobStatus[] = ['pending', 'running', 'completed', 'failed']

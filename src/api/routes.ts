@@ -4,12 +4,14 @@ import { createAdminAuthMiddleware } from '@/api/auth'
 import { registerCommitRoutes } from '@/api/commits'
 import { registerDraftRoutes } from '@/api/drafts'
 import { registerModelRoutes } from '@/api/models'
+import { registerPolicyRoutes } from '@/api/policy'
 import { registerReplayRoutes } from '@/api/replay'
 import { registerSettingsRoutes } from '@/api/settings'
 import { registerSettingsTestRoutes } from '@/api/settings-test'
 import type { Clock } from '@/clock'
 import type { AppConfig } from '@/config-core'
 import type { BlogwriterStore } from '@/db/store'
+import { PolicyUnavailableError } from '@/errors'
 import type { GitHubClient } from '@/github/client'
 import { GitHubAuthError, GitHubNotFoundError, GitHubTransientError } from '@/github/github-errors'
 import type { polishDraftMarkdown } from '@/llm/editor-polish'
@@ -30,6 +32,8 @@ export interface ApiDeps {
   /** Optional so webhook-only harnesses still get auth/status/settings; GitHub-backed routes then answer `503`. */
   readonly githubClient?: GitHubClient | undefined
   readonly getBlogRepoId?: (() => number | undefined) | undefined
+  /** Blog repository visibility for the policy UI disclosure (`undefined` while unknown). */
+  readonly getBlogRepoPrivate?: (() => boolean | undefined) | undefined
   readonly onJobEnqueued?: (() => void | Promise<void>) | undefined
   readonly onDuplicateDelivery?: (() => void | Promise<void>) | undefined
   /** Editor polish implementation for `POST /api/drafts/:id/polish` (defaults to `polishDraftMarkdown`). */
@@ -51,6 +55,7 @@ export function apiErrorResponse(error: unknown, c: Context): Response {
   if (error instanceof HTTPException) return error.getResponse()
   if (error instanceof PayloadTooLargeError) return json(c, 413, 'payload_too_large')
   if (error instanceof InvariantViolationError) return json(c, 409, 'invariant_violation')
+  if (error instanceof PolicyUnavailableError) return json(c, 503, 'policy_unavailable')
   if (error instanceof RateLimitError) return json(c, 429, 'github_rate_limited')
   if (error instanceof GitHubNotFoundError) return json(c, 404, 'github_not_found')
   if (error instanceof GitHubAuthError) return json(c, 502, 'github_auth_failed')
@@ -81,6 +86,7 @@ export function createApiRoutes(deps: ApiDeps): Hono {
   registerDraftRoutes(api, deps)
   registerSettingsRoutes(api, deps)
   registerSettingsTestRoutes(api, deps)
+  registerPolicyRoutes(api, deps)
   registerCommitRoutes(api, deps)
   registerModelRoutes(api, deps)
 

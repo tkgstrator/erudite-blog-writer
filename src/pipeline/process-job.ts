@@ -1,6 +1,6 @@
 import { computeOpHash12 } from '@/article/assembler'
 import { buildCommitDigestContext, sanitizeDigestNote, topoSortCommits } from '@/commits/digest-context'
-import { InvariantViolationError, NonRetryableError, RetryableError } from '@/errors'
+import { NonRetryableError, RetryableError } from '@/errors'
 import { actorLogin } from '@/github/auth'
 import { buildPrPromptContext, DEFAULT_DIFF_BUDGETS } from '@/github/diff-budget'
 import { type ReconcileResult, reconcileLifecycle, validateBlogRepo } from '@/github/reconcile'
@@ -28,6 +28,8 @@ import {
   runCreateFlow,
   runResumeFlow
 } from '@/pipeline/create-draft'
+import { splitFullName } from '@/pipeline/source-check'
+import { createSourceGate, gateGenerator, memoize } from '@/pipeline/source-gate'
 import { runUpdateFlow } from '@/pipeline/update-draft'
 import {
   type RuntimeAgentSettings,
@@ -36,7 +38,6 @@ import {
   resolveEffectiveAgentConfig
 } from '@/settings/agent-settings'
 import type { JobRecord, PrPromptContext, RepoCommitRecord } from '@/types'
-import { evaluateRepositoryPolicy } from '@/webhook/payload'
 
 export type { GeneratorFactory, ProcessJobDeps } from '@/pipeline/context'
 
@@ -47,57 +48,6 @@ export const AGENT_SETTINGS_KEY = 'agent_settings'
 export const MAX_REROUTES = 3
 const SOURCE_FILE_MAX_PAGES = 30
 const MAX_DIGEST_TITLE_CHARS = 200
-
-const splitFullName = (fullName: string): { owner: string; repo: string } => {
-  const [owner, repo, ...rest] = fullName.split('/')
-  if (owner === undefined || repo === undefined || owner === '' || repo === '' || rest.length > 0) {
-    throw new InvariantViolationError(`Invalid source repository name: ${fullName}`)
-  }
-  return { owner, repo }
-}
-
-/** Memoizes an async load; a rejection is forgotten so the next call retries. */
-const memoize = <T>(load: () => Promise<T>): (() => Promise<T>) => {
-  const memo: { value?: Promise<T> } = {}
-  return () => {
-    if (memo.value === undefined) {
-      memo.value = load()
-      memo.value.catch(() => {
-        memo.value = undefined
-      })
-    }
-    return memo.value
-  }
-}
-
-/**
- * Live (uncached) source repository re-validation, run before any branch creation and before any source content
- * reaches the LLM: the repo id must still match the queued job, a private repository needs `ALLOW_PRIVATE_REPOS`
- * AND an exact `ALLOWED_REPOS` entry, and the shared repository policy must still allow it.
- */
-async function assertSourceRepoPolicy(deps: ProcessJobDeps, job: JobRecord, blogRepoId: number | undefined) {
-  const { owner, repo } = splitFullName(job.sourceRepoFullName)
-  const info = await deps.client.getRepository(owner, repo, 'source', { bypassCache: true })
-  if (info.id !== job.sourceRepoId) {
-    throw new NonRetryableError(
-      'REPO_IDENTITY_MISMATCH',
-      `${job.sourceRepoFullName} now resolves to repository id ${info.id}, expected ${job.sourceRepoId}`
-    )
-  }
-  const { allowPrivateRepos, allowedRepos } = deps.config.policy
-  if (info.private && (!allowPrivateRepos || !allowedRepos.includes(info.fullName.toLowerCase()))) {
-    throw new NonRetryableError(
-      'PRIVATE_REPO_POLICY_VIOLATION',
-      `${info.fullName} is private and not explicitly allowed (ALLOW_PRIVATE_REPOS + exact ALLOWED_REPOS entry)`
-    )
-  }
-  const blog = `${deps.config.blog.owner}/${deps.config.blog.repo}`
-  const policy = deps.config.policy
-  const reason = evaluateRepositoryPolicy(policy, info.fullName, info.private, blog, blogRepoId, info.id)
-  if (reason !== null) {
-    throw new NonRetryableError('SOURCE_REPO_POLICY_VIOLATION', `${info.fullName} is rejected by policy (${reason})`)
-  }
-}
 
 /** Cached commits of a digest job (exactly `job.commitShas`, oldest first); `[]` when any row is missing. */
 const digestRows = (deps: ProcessJobDeps, job: JobRecord): readonly RepoCommitRecord[] => {
@@ -176,17 +126,21 @@ function loadAgentOverrides(deps: ProcessJobDeps, logger: Logger): RuntimeAgentS
 
 /**
  * Editor auto-polish: runs only when `roles.editor.enabled` resolves to a usable Editor (read per call, so saved
- * settings apply to the next generation). Best effort: any failure keeps the Writer draft unless the job aborted.
+ * settings apply to the next generation). Best effort: any Editor failure keeps the Writer draft unless the job
+ * aborted. The source gate is NOT best effort: its rejection (or outage) fails the attempt.
  */
 export function createJobPolisher(
   deps: ProcessJobDeps,
   logger: Logger,
-  signal: AbortSignal
+  signal: AbortSignal,
+  assertSource: () => Promise<void>
 ): (title: string, body: string) => Promise<string> {
   const polish = deps.polishMarkdown === undefined ? polishDraftMarkdown : deps.polishMarkdown
   return async (title, body) => {
     const editor = resolveEditorAgentConfig(deps.config, loadAgentOverrides(deps, logger))
     if (editor === null || editor.enabled !== true) return body
+    // Outside the `try`: the fallback below must never swallow a policy rejection.
+    await assertSource()
     try {
       const input = { title, body, signal, stylePrompt: editor.instructions }
       const result = await polish(createLlmModel(editor.llm), editor.llm, input)
@@ -200,15 +154,20 @@ export function createJobPolisher(
   }
 }
 
-export const defaultGeneratorFactory: GeneratorFactory = (llmConfig, stylePrompt) =>
-  createArticleGenerator(createLlmModel(llmConfig), llmConfig, stylePrompt)
+export const defaultGeneratorFactory: GeneratorFactory = (llmConfig, stylePrompt, beforeRequest) =>
+  createArticleGenerator(createLlmModel(llmConfig), llmConfig, stylePrompt, { beforeRequest })
 
 /**
  * This attempt's generator. A fixed injected `generator` (without `createGenerator`) is used as-is; otherwise the
  * effective config `repoOverride ?? globalOverride ?? env` is resolved lazily on the first LLM call, so jobs that
  * never reach the LLM never read settings. An unusable effective config throws `ConfigError` (non-retryable).
  */
-export function resolveJobGenerator(deps: ProcessJobDeps, job: JobRecord, logger: Logger): ArticleGenerator {
+export function resolveJobGenerator(
+  deps: ProcessJobDeps,
+  job: JobRecord,
+  logger: Logger,
+  assertSource: () => Promise<void>
+): ArticleGenerator {
   if (deps.createGenerator === undefined && deps.generator !== undefined) return deps.generator
   const factory = deps.createGenerator === undefined ? defaultGeneratorFactory : deps.createGenerator
   const memo: { value?: ArticleGenerator } = {}
@@ -216,7 +175,7 @@ export function resolveJobGenerator(deps: ProcessJobDeps, job: JobRecord, logger
     if (memo.value === undefined) {
       const overrides = loadAgentOverrides(deps, logger)
       const effective = resolveEffectiveAgentConfig(deps.config, overrides, job.sourceRepoFullName)
-      memo.value = factory(effective.llm, effective.stylePrompt)
+      memo.value = factory(effective.llm, effective.stylePrompt, assertSource)
     }
     return memo.value
   }
@@ -284,7 +243,7 @@ export async function processJob(
   )
   const logger = deps.logger.child({ jobId: job.id, sourceRepo: job.sourceRepoFullName, prNumber: job.prNumber })
   const blogRepo: { id?: number } = {}
-  const assertSource = memoize(() => assertSourceRepoPolicy(deps, job, blogRepo.id))
+  const assertSource = createSourceGate(deps, job, () => blogRepo.id, logger)
   const digest = job.jobKind === 'commit_digest'
   const title = digestTitle(digestRows(deps, job))
   // Digest jobs carry real short SHAs as their title (prompt, Draft PR body, bot status comment, lifecycle refs).
@@ -292,7 +251,7 @@ export async function processJob(
   const note = digest ? sanitizeDigestNote(job.digestNote !== null ? job.digestNote : undefined) : null
   const base: Omit<PipelineContext, 'job' | 'blog'> = {
     ...deps,
-    generator: resolveJobGenerator(deps, job, logger),
+    generator: gateGenerator(resolveJobGenerator(deps, job, logger, assertSource), assertSource),
     client: fencedClient,
     claimToken,
     signal,
@@ -303,7 +262,7 @@ export async function processJob(
     assertSource,
     focusNote: note === null ? undefined : note,
     commitCount: digest ? job.commitShas.length : undefined,
-    polish: createJobPolisher(deps, logger, signal)
+    polish: createJobPolisher(deps, logger, signal, assertSource)
   }
   const step = async (round: number): Promise<void> => {
     if (round >= MAX_REROUTES) throw new RetryableError('REROUTE_LIMIT', `Lifecycle kept changing for job ${job.id}`)

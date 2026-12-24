@@ -19,6 +19,7 @@ import { type ParsedArticle, parseFrontmatter, validateEditedArticle } from '@/a
 import type { GitHubClient } from '@/github/client'
 import { polishDraftMarkdown } from '@/llm/editor-polish'
 import { createLlmModel } from '@/llm/provider'
+import { checkLiveSource } from '@/pipeline/source-check'
 import { redactSecrets } from '@/security/redact'
 import { resolveEditorAgentConfig } from '@/settings/agent-settings'
 import {
@@ -223,6 +224,9 @@ const saveContent = (deps: ApiDeps) => async (c: Context) => {
 /**
  * `POST /api/drafts/:id/polish`: on-demand Editor pass over the editor's CURRENT text. Returns the suggestion only;
  * nothing is committed (the operator reviews it and saves through `PUT /api/drafts/:id/content`).
+ *
+ * The draft's source must still be allowed (`403` with the policy reason otherwise). The schema ties a lifecycle and
+ * all of its `mergedPrs` to ONE `source_repo_id`, so checking that repository covers every source of the draft.
  */
 const polishContent = (deps: ApiDeps) => async (c: Context) => {
   const id = parsePositiveId(c.req.param('id'))
@@ -237,12 +241,21 @@ const polishContent = (deps: ApiDeps) => async (c: Context) => {
   if (instruction !== undefined && redactSecrets(instruction) !== instruction) {
     return c.json({ ok: false, error: 'secret_detected', message: SECRET_MESSAGE }, 422)
   }
-  if (deps.store.getLifecycleById(id) === null) return c.json({ ok: false, error: 'draft_not_found' }, 404)
+  const lifecycle = deps.store.getLifecycleById(id)
+  if (lifecycle === null) return c.json({ ok: false, error: 'draft_not_found' }, 404)
   const editor = resolveEditorAgentConfig(deps.config, loadAgentOverrides(deps.store, deps.logger).overrides)
   if (editor === null) {
     const message = 'The Editor agent has no usable provider/model (check its API key or base URL in Settings).'
     return c.json({ ok: false, error: 'editor_not_configured', message }, 422)
   }
+  const client = deps.githubClient
+  if (client === undefined) return missingClient(c)
+  // Immediately before the Editor request; GitHub / policy store outages escape to the shared error handler.
+  const verdict = await checkLiveSource(
+    { config: deps.config, store: deps.store, client, getBlogRepoId: deps.getBlogRepoId, logger: deps.logger },
+    { repoId: lifecycle.sourceRepoId, fullName: lifecycle.sourceRepoFullName }
+  )
+  if (!verdict.ok) return c.json({ ok: false, error: verdict.reason, message: verdict.message }, 403)
   const polish = deps.polishDraft === undefined ? polishDraftMarkdown : deps.polishDraft
   const input = { title, body: markdown, instruction, stylePrompt: editor.instructions, signal: c.req.raw.signal }
   const result = await polish(createLlmModel(editor.llm), editor.llm, input).catch((error: unknown) => {

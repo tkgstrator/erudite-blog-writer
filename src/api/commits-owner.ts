@@ -47,7 +47,9 @@ export const scanOwnerCommits = (deps: ApiDeps) => async (c: Context) => {
     }
   )
   if (result === null) return c.json({ ok: false, error: 'owner_not_found' }, 404, NO_STORE)
-  if (!result.ok) return c.json({ ok: false, error: result.reason }, 400, NO_STORE)
+  if (!result.ok) {
+    return c.json({ ok: false, error: result.reason }, result.reason.startsWith('invalid_') ? 400 : 422, NO_STORE)
+  }
   const failedRepos = result.repos.filter((repo) => !repo.ok).length
   deps.logger.info('owner commit scan via admin api', { owner, scanned: result.repos.length, failedRepos })
   return c.json(result, 200, NO_STORE)

@@ -3,20 +3,24 @@ import type { AppConfig } from '@/config-core'
 import type { BlogwriterStore } from '@/db/store'
 import type { GitHubClient } from '@/github/client'
 import type { GitHubRepoInfo } from '@/github/schemas'
+import { resolveEffectiveRepoPolicy } from '@/settings/repo-policy'
 import { type GitHubPrDetails, InvariantViolationError } from '@/types'
 import { ignoreReason, type PullRequestEvent } from '@/webhook/payload'
 
 /**
  * Shared manual replay of one merged source PR (Web UI `POST /api/replay`; runtime-portable).
  * Runs the exact webhook filter chain against LIVE GitHub data. `force` relaxes only the soft repository /
- * branch / author / label policy — never the structural {@link HARD_IGNORE_REASONS}.
+ * branch / author / label policy — never the {@link HARD_IGNORE_REASONS} (structural checks, `DENIED_REPOS` and an
+ * invalid stored policy). A forced job is still re-checked against the live policy before any LLM call.
  */
 export const HARD_IGNORE_REASONS: readonly string[] = [
   'not_merged',
   'missing_merge_sha',
   'missing_merged_at',
   'self_loop',
-  'fork_pr'
+  'fork_pr',
+  'repo_denied',
+  'policy_invalid'
 ]
 
 const NAME_SEGMENT = /^[A-Za-z0-9_.-]{1,100}$/
@@ -74,7 +78,8 @@ const toEvent = (info: GitHubRepoInfo, pr: GitHubPrDetails): PullRequestEvent =>
 const verdict = (deps: ReplayPrDeps, event: PullRequestEvent, force: boolean): string | null => {
   const { config } = deps
   const blogFullName = `${config.blog.owner}/${config.blog.repo}`.toLowerCase()
-  const reason = ignoreReason(config, event, { blogRepoId: deps.getBlogRepoId?.() }, blogFullName)
+  const repoPolicy = resolveEffectiveRepoPolicy(config, deps.store)
+  const reason = ignoreReason(config, event, { blogRepoId: deps.getBlogRepoId?.() }, blogFullName, repoPolicy)
   if (reason === null) return null
   return force && !HARD_IGNORE_REASONS.includes(reason) ? null : reason
 }

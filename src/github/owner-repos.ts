@@ -12,15 +12,16 @@ import { type GitHubTransport, paginate } from '@/github/transport'
 /**
  * Owner / organization repository discovery (most recently pushed first):
  * 1. `GET /orgs/{o}/repos?type=all` (organizations);
- * 2. on 404 (a personal account): with `ALLOW_PRIVATE_REPOS=true`, `GET /user/repos?affiliation=owner` filtered to
- *    `owner` (only when the credential IS that user), else / otherwise `GET /users/{u}/repos?type=owner` (public);
+ * 2. on 404 (a personal account): with `includePrivate`, `GET /user/repos?affiliation=owner` filtered to `owner`
+ *    (only when the credential IS that user), else / otherwise `GET /users/{u}/repos?type=owner` (public);
  * 3. a 404 there too propagates `GitHubNotFoundError` (unknown owner).
+ * App mode with `preferInstallation` first lists the owner's installation, falling back to the steps above.
  */
 
 export const DEFAULT_OWNER_REPO_PAGES = 2
 export const MAX_OWNER_REPO_PAGES = 5
 const REPOS_PER_PAGE = 100
-const PUSHED_DESC = { sort: 'pushed', direction: 'desc' } as const
+export const PUSHED_DESC = { sort: 'pushed', direction: 'desc' } as const
 
 export interface OwnerRepoListingContext {
   readonly transport: GitHubTransport
@@ -29,7 +30,11 @@ export interface OwnerRepoListingContext {
    * read-only token of that repository's installation, which can list public repositories of any owner).
    */
   readonly credential: { readonly owner: string; readonly repo: string }
-  readonly allowPrivateRepos: boolean
+  /** App mode: repositories of `owner`'s installation, or `null` when there is none (always `null` in PAT mode). */
+  readonly listInstalled?: (
+    owner: string,
+    signal: AbortSignal | undefined
+  ) => Promise<readonly GitHubOwnerRepoItem[] | null>
 }
 
 const clampOwnerPages = (value: number | undefined): number =>
@@ -43,7 +48,7 @@ export const assertOwnerLogin = (owner: string): void => {
   }
 }
 
-const ownedBy = (item: GitHubOwnerRepoItem, owner: string): boolean => {
+export const ownedBy = (item: GitHubOwnerRepoItem, owner: string): boolean => {
   const [login] = item.fullName.split('/')
   return login !== undefined && login.toLowerCase() === owner.toLowerCase()
 }
@@ -77,6 +82,21 @@ const listPages = async (
   return page.items
 }
 
+/** `null` without a usable installation (e.g. a wrong pinned id): the caller falls back to the listings below. */
+const listInstallation = async (
+  ctx: OwnerRepoListingContext,
+  owner: string,
+  signal: AbortSignal | undefined
+): Promise<readonly GitHubOwnerRepoItem[] | null> => {
+  if (ctx.listInstalled === undefined) return null
+  try {
+    return await ctx.listInstalled(owner, signal)
+  } catch (error) {
+    if (error instanceof GitHubAuthError || error instanceof GitHubNotFoundError) return null
+    throw error
+  }
+}
+
 /** `null` when the credential is not `owner` (or may not call `/user/repos`): the caller falls back to public. */
 const listAuthenticatedOwned = async (
   ctx: OwnerRepoListingContext,
@@ -102,6 +122,9 @@ export async function listOwnerRepositories(
   assertOwnerLogin(owner)
   const maxPages = clampOwnerPages(options.maxPages)
   const signal = options.signal
+  const includePrivate = options.includePrivate === true
+  const installed = options.preferInstallation === true ? await listInstallation(ctx, owner, signal) : null
+  if (installed !== null) return installed
   const encoded = encodePathSegments(owner)
   const org = { path: `orgs/${encoded}/repos`, query: { type: 'all', ...PUSHED_DESC }, what: 'GET /orgs/{o}/repos' }
   try {
@@ -109,7 +132,7 @@ export async function listOwnerRepositories(
   } catch (error) {
     if (!(error instanceof GitHubNotFoundError)) throw error
   }
-  if (ctx.allowPrivateRepos) {
+  if (includePrivate) {
     const owned = await listAuthenticatedOwned(ctx, owner, maxPages, signal)
     if (owned !== null) return owned
   }

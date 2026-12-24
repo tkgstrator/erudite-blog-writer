@@ -1,6 +1,12 @@
 import { z } from 'zod'
 import { type Clock, parseIsoToEpochMs } from '@/clock'
 import type { AppConfig, GitHubAuthConfig } from '@/config-core'
+import {
+  type AppInstallationApi,
+  type AuthRequester,
+  type CachedToken,
+  createAppInstallationApi
+} from '@/github/app-installations'
 import { createAppJwt } from '@/github/app-jwt'
 import { GitHubTransientError } from '@/github/github-errors'
 import {
@@ -8,7 +14,6 @@ import {
   encodePathSegments,
   type FetchFn,
   GITHUB_API_BASE_URL,
-  type HttpMethod,
   isSuccessStatus,
   parseJsonBody,
   parseWith,
@@ -17,7 +22,8 @@ import {
 } from '@/github/http'
 import type { ActorIdentity, GitHubScope } from '@/types'
 
-export interface GitHubAuthProvider {
+/** The App installation methods exist only in App mode (their absence marks PAT mode). */
+export interface GitHubAuthProvider extends Partial<AppInstallationApi> {
   getToken(owner: string, repo: string, scope: GitHubScope): Promise<string>
   /** Drops cached credentials for `(owner/repo, scope)` so the next `getToken` mints a fresh one (401 retry). */
   invalidateToken(owner: string, repo: string, scope: GitHubScope): void
@@ -48,11 +54,6 @@ const AppSchema = z.object({ id: z.number().int(), slug: z.string().nonempty() }
 const InstallationSchema = z.object({ id: z.number().int().positive() })
 const AccessTokenSchema = z.object({ token: z.string().nonempty(), expires_at: z.string().nonempty() })
 
-interface CachedToken {
-  readonly token: string
-  readonly expiresAtMs: number
-}
-
 const repoKey = (owner: string, repo: string): string => `${owner.toLowerCase()}/${repo.toLowerCase()}`
 
 /** Memoizes a promise-returning thunk; a rejected attempt is forgotten so the next call retries. */
@@ -81,12 +82,10 @@ const singleFlight = <T>(map: Map<string, Promise<T>>, key: string, load: () => 
   return pending
 }
 
-type Requester = (method: HttpMethod, path: string, authorization: string, body?: unknown) => Promise<unknown>
-
-const createRequester = (clock: Clock, fetchImpl: FetchFn, timeoutMs: number, baseUrl: string): Requester => {
-  return async (method, path, authorization, body) => {
+const createRequester = (clock: Clock, fetchImpl: FetchFn, timeoutMs: number, baseUrl: string): AuthRequester => {
+  return async (method, path, authorization, body, signal) => {
     const url = buildGitHubUrl(baseUrl, path)
-    const response = await sendGitHubRequest(fetchImpl, timeoutMs, { method, url, authorization, body })
+    const response = await sendGitHubRequest(fetchImpl, timeoutMs, { method, url, authorization, body, signal })
     if (!isSuccessStatus(response.status)) {
       throw toGitHubHttpError({ method, path, response, nowMs: clock.nowMs() })
     }
@@ -96,7 +95,7 @@ const createRequester = (clock: Clock, fetchImpl: FetchFn, timeoutMs: number, ba
 
 const createPatProvider = (
   auth: Extract<GitHubAuthConfig, { mode: 'pat' }>,
-  request: Requester
+  request: AuthRequester
 ): GitHubAuthProvider => {
   const tokenFor = (scope: GitHubScope): string => (scope === 'blog' ? auth.blogToken : auth.sourceToken)
   const actor = memoizeAsync(async (): Promise<ActorIdentity> => {
@@ -114,7 +113,7 @@ const createPatProvider = (
 const createAppProvider = (
   auth: Extract<GitHubAuthConfig, { mode: 'app' }>,
   clock: Clock,
-  request: Requester
+  request: AuthRequester
 ): GitHubAuthProvider => {
   const installations = new Map<string, Promise<number>>()
   const tokens = new Map<string, CachedToken>()
@@ -133,10 +132,9 @@ const createAppProvider = (
     })
   }
 
-  const mintToken = async (installationId: number, repo: string, scope: GitHubScope): Promise<CachedToken> => {
+  const mint = async (installationId: number, body: unknown, signal?: AbortSignal): Promise<CachedToken> => {
     const path = `app/installations/${encodePathSegments(installationId)}/access_tokens`
-    const permissions = scope === 'blog' ? BLOG_TOKEN_PERMISSIONS : SOURCE_TOKEN_PERMISSIONS
-    const raw = await request('POST', path, appBearer(), { repositories: [repo], permissions })
+    const raw = await request('POST', path, appBearer(), body, signal)
     const parsed = parseWith(AccessTokenSchema, raw, 'POST /app/installations/{id}/access_tokens')
     const expiresAtMs = ((): number => {
       try {
@@ -146,6 +144,11 @@ const createAppProvider = (
       }
     })()
     return { token: parsed.token, expiresAtMs }
+  }
+
+  const mintToken = (installationId: number, repo: string, scope: GitHubScope): Promise<CachedToken> => {
+    const permissions = scope === 'blog' ? BLOG_TOKEN_PERMISSIONS : SOURCE_TOKEN_PERMISSIONS
+    return mint(installationId, { repositories: [repo], permissions })
   }
 
   const getToken = async (owner: string, repo: string, scope: GitHubScope): Promise<string> => {
@@ -178,7 +181,15 @@ const createAppProvider = (
     return { kind: 'app', appId: app.id, botLogin: `${app.slug}[bot]` }
   })
 
-  return { getToken, invalidateToken, getActorIdentity: actor, getBotActor: actor }
+  const installationApi = createAppInstallationApi({
+    installationId: auth.installationId,
+    clock,
+    request,
+    appBearer,
+    mint,
+    refreshMarginMs: TOKEN_REFRESH_MARGIN_MS
+  })
+  return { getToken, invalidateToken, getActorIdentity: actor, getBotActor: actor, ...installationApi }
 }
 
 /**

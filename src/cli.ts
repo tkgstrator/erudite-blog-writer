@@ -11,6 +11,8 @@ import { createGitHubAuthProvider } from '@/github/auth'
 import { createGitHubClient, type GitHubClient } from '@/github/client'
 import type { GitHubRepoInfo } from '@/github/schemas'
 import { createNoopLogger, scrubSecrets } from '@/logger'
+import { HARD_IGNORE_REASONS } from '@/replay/replay-pr'
+import { resolveEffectiveRepoPolicy } from '@/settings/repo-policy'
 import type { EnqueueResult, GitHubPrDetails, JobRecord } from '@/types'
 import { ignoreReason, type PullRequestEvent } from '@/webhook/payload'
 
@@ -34,8 +36,6 @@ export interface CliDeps {
 const FAILED_JOBS_SHOWN = 10
 const BACKFILL_MAX_PAGES = 5
 const GITHUB_PAGE_SIZE = 100
-/** `--force` may bypass repository policy but never these structural checks. */
-const HARD_REASONS: readonly string[] = ['not_merged', 'missing_merge_sha', 'missing_merged_at', 'self_loop', 'fork_pr']
 
 const jsonOut = (deps: CliDeps, value: unknown): void => deps.out(JSON.stringify(value, null, 2))
 
@@ -105,11 +105,12 @@ const toEvent = ({ info }: Target, pr: GitHubPrDetails): PullRequestEvent => ({
   }
 })
 
-/** Same filter chain as the webhook; `--force` only relaxes the repository/branch/label/actor policy. */
+/** Same filter chain as the webhook; `--force` relaxes every reason except `HARD_IGNORE_REASONS`. */
 const verdict = (rt: CliRuntime, target: Target, pr: GitHubPrDetails, force: boolean): string | null => {
   const blogFullName = `${rt.config.blog.owner}/${rt.config.blog.repo}`.toLowerCase()
-  const reason = ignoreReason(rt.config, toEvent(target, pr), {}, blogFullName)
-  return reason !== null && force && !HARD_REASONS.includes(reason) ? null : reason
+  const repoPolicy = resolveEffectiveRepoPolicy(rt.config, rt.store)
+  const reason = ignoreReason(rt.config, toEvent(target, pr), {}, blogFullName, repoPolicy)
+  return reason !== null && force && !HARD_IGNORE_REASONS.includes(reason) ? null : reason
 }
 
 const describe = (result: EnqueueResult): Pick<Outcome, 'status' | 'jobId' | 'reason'> =>

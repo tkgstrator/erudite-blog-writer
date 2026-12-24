@@ -51,6 +51,13 @@ export class LeaseLostError extends NonRetryableError {
   }
 }
 
+/** The stored repository policy could not be read or written (storage failure, not a malformed document). */
+export class PolicyUnavailableError extends RetryableError {
+  constructor(options?: BlogwriterErrorOptions) {
+    super('POLICY_UNAVAILABLE', 'The repository policy store is unavailable; try again', options)
+  }
+}
+
 export class InvariantViolationError extends NonRetryableError {
   constructor(message: string, options?: BlogwriterErrorOptions) {
     super('INVARIANT_VIOLATION', message, options)

@@ -162,6 +162,8 @@ GITHUB_APP_PRIVATE_KEY_PATH=/run/secrets/github-app.pem
 
 ブログリポジトリ自身の PR は常に無視されます（自己ループ防止）。
 
+`ALLOWED_REPOS` / `ALLOW_ALL_PUBLIC_REPOS` / `ALLOW_PRIVATE_REPOS` は**既定値**です。Web UI で対象リポジトリを保存すると、再デプロイなしで次の Webhook・同期・ジョブからこの 3 つの代わりに保存済みポリシーが使われます（「Web UI」参照）。`DENIED_REPOS` は環境変数のみで、保存済みポリシーより常に優先されます。
+
 ### ブログ出力先・ワーカー
 
 | 変数                                 | 既定値                                 | 説明                                                                                 |
@@ -262,12 +264,21 @@ Workers 版では `LLM_PROVIDER` / `LLM_MODEL` / `LLM_BASE_URL` を `wrangler.js
 
 - **有効化**: `ADMIN_API_TOKEN` を **32 文字以上** で設定します（例: `openssl rand -hex 32`）。**未設定の場合 `/api` と `/api/*` は fail-closed で `503` を返し**、Web UI は使えません（Webhook は影響なし）。初回アクセスで同じトークンを入力すると、以降の `/api/*` 呼び出しに `Authorization: Bearer` として付与されます。
 - **Drafts (記事ビューワ & エディタ)**: 進行中の Draft PR の記事をライブプレビューしながら編集できます。保存は `expectedHeadOid` 付きで行われ、人間や別の更新と**競合した場合は上書きせず**検知して再読込を促します。
-- **Jobs / Replay**: キュー件数 (`pending` / `running` / `completed` / `failed`)、直近ジョブ、`failed` ジョブの **Retry**、マージ済み PR の **手動 Replay**（`force` はポリシーのみ回避し、未マージ PR とブログリポジトリ自身は常に拒否）。CLI の `status` / `replay` / `retry` と同等です。
+- **Jobs / Replay**: キュー件数 (`pending` / `running` / `completed` / `failed`)、直近ジョブ、`failed` ジョブの **Retry**、マージ済み PR の **手動 Replay**（`force` はポリシーのみ回避し、未マージ PR・fork PR・ブログリポジトリ自身・`DENIED_REPOS`・不正な保存済みポリシーは常に拒否）。CLI の `status` / `replay` / `retry` と同等です。
 - **Settings (エージェント設定)**: 再デプロイ・再起動なしで、次のジョブから以下を変更できます。
   - **グローバル**: プロバイダ、モデル / エージェント ID、API Gateway Base URL、構造化出力 (`auto` / `enabled` / `disabled`)、temperature、max tokens、文体指示 (`stylePrompt`)
   - **リポジトリ別**: `owner/repo` ごとの上書き（優先順位は リポジトリ別 → グローバル → 環境変数）
   - 保存は検証付き (`PUT /api/settings`)、**Reset to env defaults** で全上書きを破棄します。
   - **API キーは Web UI から設定も表示もできません**（`hasApiKey` の有無のみ表示）。`LLM_API_KEY` は常に環境変数 / Workers Secrets です。
+- **対象リポジトリ (`/api/policy`)**: 記事化の対象にする GitHub オーナー / リポジトリと private の扱いを、再デプロイなしで変更できます。
+  - オーナーごとに「すべて」または「選択したリポジトリ」を指定します。private は**全体スイッチ**と**オーナーごとのオプトイン**の両方がオンのときだけ対象になります（対象になったコードと diff は LLM プロバイダへ送信されます）。
+  - 対象から外すと、待機中・実行中のジョブも次に LLM へ送信する前に `failed` になります。LLM への送信（Writer・構造化出力のフォールバック・Editor の自動推敲）ごとに、GitHub 上の公開状態・リポジトリ ID と保存済みポリシーを読み直して判定します。オーナーを 0 件で保存すると取り込みを一時停止します。
+  - 保存済みポリシーが壊れている場合は環境変数へ戻さず**全リポジトリを拒否**します。保存し直すか、`DELETE /api/policy` で環境変数の既定値に戻してください。
+  - ストレージ障害でポリシーを**一時的に読めない**場合は「壊れている」とは扱いません。ジョブは再試行され、Webhook と API は `503 policy_unavailable` を返します（Webhook は「対象外」として記録されないため、GitHub から再配信できます）。
+  - Drafts の手動推敲も送信直前に同じ判定を行い、対象外なら `403`（理由コード付き）を返します。
+  - **同期済みコミットの扱い**: private を対象外にしても、すでにキャッシュしたコミットの見出しなどは一覧で閲覧でき、`unwritten` / `ignored` のステータス変更もできます（どちらもローカルのみの操作）。ダイジェスト記事の生成 (Web UI / `commits generate`) は投入前に GitHub の最新の公開状態を確認し、対象外または確認できない場合は投入しません。
+  - オーナー候補は対象リポジトリ側の認証情報 (`GITHUB_TOKEN` / GitHub App) で取得します。classic PAT は `read:org` がないと一部の組織が、fine-grained PAT は仕様上すべての組織を列挙できないため、手動入力も使えます。
+  - **Webhook は自動作成されません**。新しいオーナーは GitHub 側の設定も必要です（「GitHub Webhook の登録」参照）。
 
 ## 運用 CLI
 
@@ -289,7 +300,7 @@ docker compose exec blogwriter bun run cli --help
 | `backfill <owner/repo> [--limit n] [--force]` | 直近にマージされた PR (既定 20、最大 100) を古い順に投入。投入済み・未マージはスキップ            |
 | `retry <jobId>`                               | `failed` のジョブを `pending` に戻し、試行回数をリセット                                          |
 
-- `replay` / `backfill` は Webhook と**同じポリシー判定** (許可・拒否リスト、private、ブランチ、ラベル、Bot) を適用します。`--force` はこのポリシーのみを回避します（未マージ PR とブログリポジトリ自身は `--force` でも拒否）。
+- `replay` / `backfill` は Webhook と**同じポリシー判定** (許可・拒否リスト、private、ブランチ、ラベル、Bot) を適用します。`--force` はこのポリシーのみを回避します（未マージ PR・fork PR・ブログリポジトリ自身・`DENIED_REPOS`・不正な保存済みポリシーは `--force` でも拒否）。`--force` で投入したジョブも、LLM に送る前の対象リポジトリ判定は省略されません。
 - 投入は Webhook と同じ冪等キー `(source_repo_id, pr_number, merge_commit_sha)` で行うため、何度実行しても二重生成されません。
 - 終了コードは成功 `0`、使い方の誤り・実行時エラー・`replay` の拒否は `1` です。
 - ローカル開発時は `bun run cli status` のようにそのまま実行できます。
@@ -297,7 +308,7 @@ docker compose exec blogwriter bun run cli --help
 ## セキュリティと一貫性の保証
 
 - **Webhook**: 本文を 1 MiB (設定可) で打ち切りつつストリーム読込 → 生バイト列に対し `timingSafeEqual` で HMAC-SHA256 検証。検証前は一切処理しません。
-- **fail-closed ポリシー**: 許可リスト未設定では起動せず、private は二重のオプトインが必要、拒否リストが常に優先、fork PR・Bot PR・スキップラベルは除外。
+- **fail-closed ポリシー**: 許可リスト未設定では起動せず、private は二重のオプトインが必要、拒否リストが常に優先、不正な保存済みポリシーは全拒否、fork PR・Bot PR・スキップラベルは除外。
 - **秘密情報の保護**: `.env` / 鍵 / 認証情報系ファイルは diff から除外し、PR 入力 (LLM へ送る前) と LLM 出力 (コミット前) の両方でトークン・秘密鍵・Bearer 等を `[REDACTED_SECRET]` に置換。ログも再帰的にマスクします。
 - **プロンプトインジェクション対策**: 信頼できない入力は呼び出しごとの乱数ナンスで囲んだ XML ブロックに隔離。LLM はコミットメッセージ・ブランチ名・パス・ベースブランチを一切制御できません。
 - **Markdown 安全性**: 生 HTML の危険タグ、`javascript:` 等の URI、イベントハンドラ属性を含む出力はコミット前に拒否します。

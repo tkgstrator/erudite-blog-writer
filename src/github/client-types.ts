@@ -35,6 +35,13 @@ export interface GitHubOwnerRepoItem {
 export interface ListOwnerRepositoriesOptions {
   /** Pages of 100 repositories (most recently pushed first); defaults to 2, clamped to 1..5. */
   readonly maxPages?: number
+  /**
+   * Also use the authenticated `GET /user/repos` listing, which can return private repositories. Default `false`;
+   * decided per call from the policy in force.
+   */
+  readonly includePrivate?: boolean
+  /** App mode: list the owner's installation first (stored policies with a private opt-in). Default `false`. */
+  readonly preferInstallation?: boolean
   readonly signal?: AbortSignal | undefined
 }
 
@@ -213,3 +220,56 @@ export interface GitHubCommitApi {
 }
 
 export type GitHubClientWithCommits = GitHubClient & GitHubCommitApi
+
+export type DiscoveryWarningCode =
+  | 'fine_grained_pat_orgs_limited'
+  | 'pat_missing_org_scope'
+  | 'pat_missing_repo_metadata'
+  | 'owners_truncated'
+  | 'repos_truncated'
+  | 'app_installation_pinned'
+  | 'app_not_installed_on_owner'
+  | 'user_identity_unavailable'
+
+export interface DiscoveredOwner {
+  readonly login: string
+  readonly type: 'User' | 'Organization'
+  readonly avatarUrl: string | null
+  /** App mode only. */
+  readonly installationId?: number
+  /** App mode only. */
+  readonly repositorySelection?: 'all' | 'selected' | 'none'
+}
+
+export interface DiscoverOwnersResult {
+  readonly authMode: 'pat' | 'app'
+  readonly owners: readonly DiscoveredOwner[]
+  readonly truncated: boolean
+  readonly warnings: readonly DiscoveryWarningCode[]
+}
+
+export interface DiscoverOwnerReposResult {
+  readonly owner: string
+  /** Most recently pushed first. */
+  readonly repos: readonly GitHubOwnerRepoItem[]
+  readonly truncated: boolean
+  /** `false`: the listing is (or may be) limited to public repositories. */
+  readonly includesPrivate: boolean
+  readonly warnings: readonly DiscoveryWarningCode[]
+}
+
+/** Read-only owner / repository discovery for the policy UI; always uses the SOURCE credential. */
+export interface GitHubDiscoveryApi {
+  discoverAccessibleOwners(options?: { readonly signal?: AbortSignal }): Promise<DiscoverOwnersResult>
+  /** Throws `GitHubNotFoundError` when the owner does not exist. */
+  discoverOwnerRepositories(
+    owner: string,
+    options?: { readonly maxPages?: number; readonly signal?: AbortSignal }
+  ): Promise<DiscoverOwnerReposResult>
+}
+
+export const hasDiscoveryApi = (client: GitHubClient): client is GitHubClient & GitHubDiscoveryApi =>
+  'discoverAccessibleOwners' in client &&
+  typeof client.discoverAccessibleOwners === 'function' &&
+  'discoverOwnerRepositories' in client &&
+  typeof client.discoverOwnerRepositories === 'function'
