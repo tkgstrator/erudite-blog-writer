@@ -159,34 +159,44 @@ export function useDraftEditor(client: ApiClient, draftId: number) {
   }, [client, draftId, doc, headOid, loaded, load])
 
   /** Asks the Editor role to polish the body. The proposal only fills the buffer (dirty); the user saves or discards. */
-  const polish = useCallback(async () => {
-    if (loaded === null || loaded.mode !== 'structured' || busyRef.current) return
-    busyRef.current = true
-    const editsAtStart = editSeqRef.current
-    setPolishing(true)
-    try {
-      const response = await client.polishDraft(draftId, { title: doc.title, body: doc.body })
-      if (editSeqRef.current !== editsAtStart) {
-        announcePolishFailure(EDITED_DURING_POLISH)
-        return
-      }
-      editSeqRef.current += 1
-      setDoc((current) => ({ ...current, body: response.body }))
-      setSaved(null)
-      toast.success('Editor の推敲案を本文に反映しました（未保存）', {
-        description: response.summary,
-        icon: createElement(ProviderIcon, {
-          harness: inferHarness(response.model, response.provider),
-          className: 'size-4'
+  const polish = useCallback(
+    async (instruction?: string): Promise<boolean> => {
+      if (loaded === null || loaded.mode !== 'structured' || busyRef.current) return false
+      busyRef.current = true
+      const editsAtStart = editSeqRef.current
+      setPolishing(true)
+      const trimmed = instruction === undefined ? '' : instruction.trim()
+      try {
+        const response = await client.polishDraft(draftId, {
+          title: doc.title,
+          body: doc.body,
+          ...(trimmed === '' ? {} : { instruction: trimmed })
         })
-      })
-    } catch (error) {
-      announcePolishFailure(describeApiError(error))
-    } finally {
-      busyRef.current = false
-      setPolishing(false)
-    }
-  }, [client, draftId, doc.title, doc.body, loaded])
+        if (editSeqRef.current !== editsAtStart) {
+          announcePolishFailure(EDITED_DURING_POLISH)
+          return false
+        }
+        editSeqRef.current += 1
+        setDoc((current) => ({ ...current, body: response.body }))
+        setSaved(null)
+        toast.success('Editor の推敲案を本文に反映しました（未保存）', {
+          description: response.summary,
+          icon: createElement(ProviderIcon, {
+            harness: inferHarness(response.model, response.provider),
+            className: 'size-4'
+          })
+        })
+        return true
+      } catch (error) {
+        announcePolishFailure(describeApiError(error))
+        return false
+      } finally {
+        busyRef.current = false
+        setPolishing(false)
+      }
+    },
+    [client, draftId, doc.title, doc.body, loaded]
+  )
 
   /** Copies the user's unsaved edits so a conflicting reload never loses them. */
   const copyEdits = useCallback(async (): Promise<boolean> => {

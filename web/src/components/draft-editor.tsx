@@ -2,6 +2,7 @@ import { DraftEditorHeader, type ViewMode } from '@web/components/draft-editor-h
 import { ConflictBanner, DraftNotices, STRIP } from '@web/components/draft-save-alerts'
 import { FrontmatterForm } from '@web/components/frontmatter-form'
 import { MarkdownPreview } from '@web/components/markdown-preview'
+import { OneOffInstructionDialog } from '@web/components/one-off-instruction-dialog'
 import { Alert, AlertDescription, AlertTitle } from '@web/components/ui/alert'
 import { Button } from '@web/components/ui/button'
 import type { ApiClient } from '@web/lib/api-client'
@@ -28,6 +29,9 @@ function textStats(text: string): { readonly lines: number; readonly chars: numb
 export function DraftEditor({ client, draftId, onDirtyChange, isActive }: DraftEditorProps) {
   const editor = useDraftEditor(client, draftId)
   const [viewMode, setViewMode] = useState<ViewMode>('split')
+  const [polishOpen, setPolishOpen] = useState(false)
+  // Kept after a failed run so the operator can reopen the dialog and retry without retyping.
+  const [polishInstruction, setPolishInstruction] = useState('')
   const { content, mode, doc, dirty, writable, saving, refreshing, polishing, save } = editor
 
   useEffect(() => {
@@ -43,7 +47,7 @@ export function DraftEditor({ client, draftId, onDirtyChange, isActive }: DraftE
   }, [dirty])
 
   useEffect(() => {
-    if (!isActive) return undefined
+    if (!isActive || polishOpen) return undefined
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
         event.preventDefault()
@@ -52,7 +56,7 @@ export function DraftEditor({ client, draftId, onDirtyChange, isActive }: DraftE
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isActive, writable, dirty, saving, refreshing, polishing, save])
+  }, [isActive, polishOpen, writable, dirty, saving, refreshing, polishing, save])
 
   if (content === null) {
     return editor.loadError === null ? (
@@ -86,6 +90,13 @@ export function DraftEditor({ client, draftId, onDirtyChange, isActive }: DraftE
   const stats = textStats(bodyText)
   const structured = mode === 'structured'
 
+  // Close first: the header spinner and the draft stay visible while the Editor works.
+  const runPolish = async (instruction: string) => {
+    setPolishOpen(false)
+    const ok = await editor.polish(instruction)
+    if (ok) setPolishInstruction('')
+  }
+
   return (
     <div className='flex min-h-0 min-w-0 flex-1 flex-col'>
       <DraftEditorHeader
@@ -102,7 +113,22 @@ export function DraftEditor({ client, draftId, onDirtyChange, isActive }: DraftE
         onViewModeChange={setViewMode}
         onSave={() => void save()}
         onReload={() => void editor.refresh()}
-        onPolish={() => void editor.polish()}
+        onPolish={() => setPolishOpen(true)}
+      />
+
+      <OneOffInstructionDialog
+        open={polishOpen}
+        onOpenChange={setPolishOpen}
+        title='Editor で推敲'
+        description='「こういう内容にして」という追加の指示を入力できます。空欄のまま実行すると、設定済みの Editor の方針だけで推敲します。提案は本文に反映されるだけで、保存するまでコミットされません。'
+        placeholder='例: 初心者向けに背景を噛み砕いて説明して / 導入でメリットを先に提示する構成にして / コードの説明を簡潔にして（空欄可）'
+        value={polishInstruction}
+        onChange={setPolishInstruction}
+        onSubmit={(value) => void runPolish(value)}
+        emptySubmitLabel='このまま推敲'
+        filledSubmitLabel='指示つきで推敲'
+        submitHint='⌘/Ctrl + Enter で実行'
+        busy={saving || refreshing || polishing}
       />
 
       <div className='shrink-0'>

@@ -24,7 +24,7 @@ import type { PrPromptContext } from '@/types'
 export type { ExistingArticleSummary } from '@/llm/prompt'
 
 export interface ArticleGenerator {
-  /** `focusNote` is an optional UNTRUSTED operator hint (see `buildInitialPrompt`). */
+  /** `focusNote` is an optional bounded operator request (see `buildInitialPrompt`). */
   generateInitialDraft(pr: PrPromptContext, signal: AbortSignal, focusNote?: string): Promise<InitialDraftOutput>
   generateAppendedSection(
     pr: PrPromptContext,

@@ -203,6 +203,20 @@ describe('POST /api/drafts/:id/polish', () => {
     expect(fx.h.gh.writes.length).toBe(writes)
   })
 
+  test('instruction is trimmed; whitespace-only reaches the Editor as undefined', async () => {
+    const seen: Array<string | undefined> = []
+    const spy: typeof polishDraftMarkdown = async (model, llm, input) => {
+      seen.push(input.instruction)
+      return okPolish(model, llm, input)
+    }
+    const fx = await createDraftFixture({ polishDraft: spy })
+    for (const instruction of [' \n\t ', '', '  tighten \n']) {
+      const res = await fx.json('POST', `/api/drafts/${fx.lifecycle.id}/polish`, { title: 'T', body: 'B', instruction })
+      expect(res.status).toBe(200)
+    }
+    expect(seen).toEqual([undefined, undefined, 'tighten'])
+  })
+
   test('validation, secrets, missing draft, unusable editor and editor failures', async () => {
     const failing: typeof polishDraftMarkdown = async () => {
       throw new LlmSchemaValidationError('Editor dropped a heading')

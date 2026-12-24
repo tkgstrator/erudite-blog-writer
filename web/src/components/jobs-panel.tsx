@@ -1,9 +1,11 @@
 import { GHOST_CLASS, type JobStatus, JobsTable, STATUS_DOT, STATUS_LABEL } from '@web/components/jobs-table'
+import { MAX_ONE_OFF_INSTRUCTION_CHARS } from '@web/components/one-off-instruction-dialog'
 import { GitHubIcon } from '@web/components/provider-icon'
 import { Button } from '@web/components/ui/button'
 import { Input } from '@web/components/ui/input'
 import { Label } from '@web/components/ui/label'
 import { Switch } from '@web/components/ui/switch'
+import { Textarea } from '@web/components/ui/textarea'
 import { type ApiClient, ApiError, describeApiError } from '@web/lib/api-client'
 import type { JobDto, ReplayResponse, StatusResponse } from '@web/lib/types'
 import { cn } from '@web/lib/utils'
@@ -32,9 +34,9 @@ const announceReplay = (result: ReplayResponse): void => {
     })
 }
 
-/** `422`: rejected by policy, with the server's reason when it gave one. */
+/** `422 replay_ignored`: rejected by policy, with the server's reason when it gave one. */
 const replayErrorDetail = (error: unknown): string =>
-  error instanceof ApiError && error.status === 422
+  error instanceof ApiError && error.code === 'replay_ignored'
     ? `ポリシーにより拒否されました: ${error.body.reason === undefined ? error.code : error.body.reason}`
     : describeError(error)
 
@@ -83,18 +85,27 @@ function ReplaySection({ client, onDone }: ReplaySectionProps) {
   const [repo, setRepo] = useState('')
   const [prNumber, setPrNumber] = useState('')
   const [force, setForce] = useState(false)
+  const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
 
   const parsedPr = Number(prNumber)
   const valid = REPO_PATTERN.test(repo.trim()) && Number.isInteger(parsedPr) && parsedPr > 0
+  const noteOver = note.length > MAX_ONE_OFF_INSTRUCTION_CHARS
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!valid || busy) return
+    if (!valid || noteOver || busy) return
     setBusy(true)
+    const trimmedNote = note.trim()
     try {
-      const result = await client.replayPr({ repo: repo.trim(), prNumber: parsedPr, force })
+      const result = await client.replayPr({
+        repo: repo.trim(),
+        prNumber: parsedPr,
+        force,
+        ...(trimmedNote === '' ? {} : { note: trimmedNote })
+      })
       announceReplay(result)
+      if (result.status === 'enqueued') setNote('')
       onDone()
     } catch (error) {
       toast.error('投入できませんでした', { description: replayErrorDetail(error) })
@@ -111,35 +122,55 @@ function ReplaySection({ client, onDone }: ReplaySectionProps) {
           GitHub からマージ済み PR を取得し、webhook と同じ手順でキューに追加します (冪等)。
         </p>
       </div>
-      <form className='flex flex-col gap-4 border-t border-border pt-5 lg:flex-row lg:items-end' onSubmit={submit}>
-        <div className='min-w-0 flex-[2] space-y-1.5'>
-          <Label htmlFor='replay-repo'>owner/repo</Label>
-          <Input
-            id='replay-repo'
-            placeholder='owner/repo'
-            value={repo}
-            onChange={(event) => setRepo(event.target.value)}
-            autoComplete='off'
+      <form className='flex flex-col gap-4 border-t border-border pt-5' onSubmit={submit}>
+        <div className='flex flex-col gap-4 lg:flex-row lg:items-end'>
+          <div className='min-w-0 flex-[2] space-y-1.5'>
+            <Label htmlFor='replay-repo'>owner/repo</Label>
+            <Input
+              id='replay-repo'
+              placeholder='owner/repo'
+              value={repo}
+              onChange={(event) => setRepo(event.target.value)}
+              autoComplete='off'
+            />
+          </div>
+          <div className='min-w-0 flex-1 space-y-1.5 lg:max-w-36'>
+            <Label htmlFor='replay-pr'>PR 番号</Label>
+            <Input
+              id='replay-pr'
+              className='tabular-nums'
+              inputMode='numeric'
+              placeholder='123'
+              value={prNumber}
+              onChange={(event) => setPrNumber(event.target.value.replace(/\D/g, ''))}
+            />
+          </div>
+          <div className='flex h-9 items-center gap-2.5'>
+            <Switch id='replay-force' checked={force} onCheckedChange={setForce} />
+            <Label htmlFor='replay-force'>ポリシー強制</Label>
+          </div>
+          <Button type='submit' disabled={!valid || noteOver || busy}>
+            {busy ? '投入中...' : 'キューに投入'}
+          </Button>
+        </div>
+        <div className='space-y-1.5'>
+          <Label htmlFor='replay-note'>追加の執筆指示（任意）</Label>
+          <Textarea
+            id='replay-note'
+            rows={2}
+            disabled={busy}
+            placeholder='例: 設計の背景と判断理由を中心に書いて / 初心者向けに専門用語を補足して（空欄可）'
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
           />
+          {note.length > 0 ? (
+            <p
+              className={cn('text-right text-xs tabular-nums', noteOver ? 'text-destructive' : 'text-muted-foreground')}
+            >
+              {`${note.length.toLocaleString('ja-JP')} / ${MAX_ONE_OFF_INSTRUCTION_CHARS.toLocaleString('ja-JP')} 文字`}
+            </p>
+          ) : null}
         </div>
-        <div className='min-w-0 flex-1 space-y-1.5 lg:max-w-36'>
-          <Label htmlFor='replay-pr'>PR 番号</Label>
-          <Input
-            id='replay-pr'
-            className='tabular-nums'
-            inputMode='numeric'
-            placeholder='123'
-            value={prNumber}
-            onChange={(event) => setPrNumber(event.target.value.replace(/\D/g, ''))}
-          />
-        </div>
-        <div className='flex h-9 items-center gap-2.5'>
-          <Switch id='replay-force' checked={force} onCheckedChange={setForce} />
-          <Label htmlFor='replay-force'>ポリシー強制</Label>
-        </div>
-        <Button type='submit' disabled={!valid || busy}>
-          {busy ? '投入中...' : 'キューに投入'}
-        </Button>
       </form>
       <p className='text-[13px] text-muted-foreground'>
         ポリシー強制はリポジトリのポリシー (許可/拒否リスト、ラベル、bot、ブランチ) だけを無視します。未マージの PR

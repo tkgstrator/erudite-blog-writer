@@ -95,15 +95,17 @@ export const INSERT_DELIVERY = `
 export const INSERT_JOB = `
   INSERT INTO jobs (
     source_repo_id, source_repo_full_name, pr_number, merge_commit_sha, delivery_id, pr_title, pr_url,
-    base_branch, merged_at, status, attempts, max_attempts, reconcile_only, next_run_at, created_at, updated_at
+    base_branch, merged_at, status, attempts, max_attempts, reconcile_only, next_run_at, created_at, updated_at,
+    digest_note
   ) VALUES (
     :repoId, :repoName, :prNumber, :sha, :deliveryId, :prTitle, :prUrl,
-    :baseBranch, :mergedAt, 'pending', 0, :maxAttempts, 0, :now, :now, :now
+    :baseBranch, :mergedAt, 'pending', 0, :maxAttempts, 0, :now, :now, :now,
+    :digestNote
   )
   ON CONFLICT (source_repo_id, pr_number, merge_commit_sha) DO NOTHING
   RETURNING id`
 
-/** `commit_digest` insert (binds the `INSERT_JOB` names plus `:commitShasJson`, `:digestNote`). */
+/** `commit_digest` insert (binds the `INSERT_JOB` names plus `:commitShasJson`). */
 export const INSERT_DIGEST_JOB = `
   INSERT INTO jobs (
     source_repo_id, source_repo_full_name, pr_number, merge_commit_sha, delivery_id, pr_title, pr_url,

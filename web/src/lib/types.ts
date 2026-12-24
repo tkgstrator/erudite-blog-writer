@@ -112,6 +112,8 @@ export interface ReplayRequest {
   readonly repo: string
   readonly prNumber: number
   readonly force?: boolean
+  /** One-off writing instruction for this replay. */
+  readonly note?: string
 }
 
 /** 202 `enqueued` or 200 `duplicate`. A 422 `replay_ignored` is thrown as `ApiError` (`body.reason`). */

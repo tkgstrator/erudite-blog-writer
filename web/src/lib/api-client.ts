@@ -109,7 +109,7 @@ const ERROR_MESSAGES: Readonly<Record<string, string>> = {
   lifecycle_not_editable: 'このドラフトは現在編集できません（active / frozen のみ編集可）。',
   pr_not_open: 'Draft PR がすでにクローズ / マージされているため保存できません。',
   pr_closed_after_commit: 'コミットは作成されましたが、Draft PR がすでに閉じられており公開されません。',
-  secret_detected: 'API キーなどの秘密情報らしき文字列が含まれています。削除してから保存してください。',
+  secret_detected: 'API キーなどの秘密情報らしき文字列が含まれています。削除してから再試行してください。',
   payload_too_large: 'リクエストが大きすぎます。',
   invalid_json: 'リクエスト形式が不正です。',
   polish_failed: 'Editor による推敲に失敗しました。時間をおいて再試行してください。',
@@ -118,7 +118,7 @@ const ERROR_MESSAGES: Readonly<Record<string, string>> = {
   commits_already_written: '選択したコミットの一部はすでに執筆済みです。',
   commits_not_found: '選択したコミットがキャッシュに見つかりません。再同期してください。',
   invalid_commit_shas: 'コミットの指定が不正です（1〜100 件で選択してください）。',
-  invalid_note: 'メモが長すぎます（500 文字以内にしてください）。',
+  invalid_note: 'メモが長すぎます（1,000 文字以内にしてください）。',
   commit_api_unavailable: 'このサーバー設定ではコミット取得 API が利用できません。',
   editor_not_configured:
     'Editor エージェントが利用できません。設定タブでプロバイダ・モデル・API Key の状態を確認してください。',
