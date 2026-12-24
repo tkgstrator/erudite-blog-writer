@@ -72,7 +72,7 @@ const send = async <T>(
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
     cache: 'no-store',
-    credentials: 'omit'
+    credentials: 'same-origin'
   }).catch(() => {
     throw new ApiError(0, 'network_error', { message: 'サーバーに接続できません。' })
   })
